@@ -7,12 +7,14 @@ public enum IconApplier {
         guard let image = NSImage(contentsOf: imageURL) else { return false }
         if NSWorkspace.shared.setIcon(image, forFile: path, options: []) { return true }
         guard let privilegedToolPath else { return false }
+        if runSudoHelper(args: ["apply", imageURL.path, path]) { return true }
         return runPrivileged(args: ["apply", imageURL.path, path], toolPath: privilegedToolPath)
     }
 
     public static func clear(appPath path: String, privilegedToolPath: String? = nil) -> Bool {
         if NSWorkspace.shared.setIcon(nil, forFile: path, options: []) { return true }
         guard let privilegedToolPath else { return false }
+        if runSudoHelper(args: ["clear", path]) { return true }
         return runPrivileged(args: ["clear", path], toolPath: privilegedToolPath)
     }
 
@@ -27,6 +29,20 @@ public enum IconApplier {
     /// Runs IconkeeperTool via an admin-password prompt. Used for root-owned
     /// bundles (system/App Store apps), which direct setIcon cannot touch.
     /// Helper reapply stays direct-only so it never prompts in the background.
+    /// Runs root-installed helper via scoped NOPASSWD sudoers. No prompt.
+    private static func runSudoHelper(args: [String]) -> Bool {
+        let helperPath = PrivilegedHelperInstaller.installedHelperPath
+        guard FileManager.default.fileExists(atPath: helperPath) else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        process.arguments = ["-n", helperPath] + args
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
     private static func runPrivileged(args: [String], toolPath: String) -> Bool {
         let command = ([toolPath] + args).map(shellQuote).joined(separator: " ")
         let script = "do shell script \"" + command + "\" with administrator privileges"

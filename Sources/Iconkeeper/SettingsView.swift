@@ -19,6 +19,14 @@ struct SettingsView: View {
                 Text("Browse credits macosicons.com and the icon creator on every icon. Free keys: 50 queries/month, non-commercial use per site guidelines. Key stored in Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Privileged Helper") {
+                Text("One-time install lets Iconkeeper change icons on admin-owned apps (App Store and root-owned apps in /Applications) without a password prompt every time. Installs a root-owned helper in /usr/local/lib/iconkeeper plus a sudoers rule scoped to that helper script only.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(model.privilegedReady ? "Privileged helper: installed and verified." : "Privileged helper: not installed. Root-owned apps fall back to a password prompt per change.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Install Privileged Helper…") { model.installPrivilegedHelper() }
+                    .disabled(model.privilegedReady)
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)

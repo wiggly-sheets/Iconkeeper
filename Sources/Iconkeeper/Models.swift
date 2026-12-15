@@ -18,9 +18,11 @@ final class AppModel {
     var browseRequest = 0
     private(set) var helperStatus: SMAppService.Status = .notFound
     var showHelperPrompt = false
+    private(set) var privilegedReady = false
 
     init() {
         refreshHelperStatus()
+        refreshPrivileged()
         if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
             showHelperPrompt = true
         }
@@ -43,6 +45,28 @@ final class AppModel {
 
     func requestChoose() { chooseRequest += 1 }
     func requestBrowse() { browseRequest += 1 }
+
+    func refreshPrivileged() {
+        guard let tool = privilegedToolPath,
+              let helper = Bundle.main.path(forResource: "iconkeeper-helper", ofType: "sh") else {
+            privilegedReady = false
+            return
+        }
+        privilegedReady = PrivilegedHelperInstaller.isVerified(bundledTool: URL(fileURLWithPath: tool), bundledHelper: URL(fileURLWithPath: helper))
+    }
+
+    func installPrivilegedHelper() {
+        guard let tool = privilegedToolPath,
+              let helper = Bundle.main.path(forResource: "iconkeeper-helper", ofType: "sh") else {
+            errorMessage = "Bundled privileged helper files missing."
+            return
+        }
+        if PrivilegedHelperInstaller.install(bundledTool: tool, bundledHelper: helper) {
+            refreshPrivileged()
+        } else {
+            errorMessage = "Privileged helper install failed or verification mismatch."
+        }
+    }
 
     func refreshHelperStatus() {
         helperStatus = SMAppService.loginItem(identifier: "com.zeb.iconkeeper.helper").status
