@@ -8,6 +8,8 @@ final class AppModel {
     let scanner = ApplicationsScanner()
     let store = IconStore()
     let apiKeyStore = APIKeyStore()
+    let profileStore = IconProfileStore()
+    private(set) var profiles: [String] = []
     /// Bundled privileged tool for root-owned bundles; nil when running unbundled (tests/dev).
     let privilegedToolPath = Bundle.main.path(forResource: "IconkeeperTool", ofType: nil)
     var selectionPath: String? { didSet { refreshMenuState() } }
@@ -23,6 +25,7 @@ final class AppModel {
     init() {
         refreshHelperStatus()
         refreshPrivileged()
+        refreshProfiles()
         if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
             showHelperPrompt = true
         }
@@ -105,12 +108,19 @@ final class AppModel {
             errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
             return
         }
+        let preparedURL: URL
+        do {
+            preparedURL = try IconSource.prepare(at: url)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         let previous = store.data(for: app.bundleIdentifier)
-        guard let newData = try? Data(contentsOf: url) else {
+        guard let newData = try? Data(contentsOf: preparedURL) else {
             errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
             return
         }
-        if applyTransition(app: app, storedData: newData, sourceURL: url) {
+        if applyTransition(app: app, storedData: newData, sourceURL: preparedURL) {
             registerUndo(app: app, previous: previous, current: newData)
             scanner.restart()
         } else {
@@ -166,6 +176,59 @@ final class AppModel {
                 model.scanner.restart()
                 model.refreshMenuState()
             }
+        }
+    }
+
+    func refreshProfiles() {
+        profiles = profileStore.listProfiles()
+    }
+
+    func saveProfile(name: String) {
+        do {
+            try profileStore.saveProfile(name: name, from: store)
+            refreshProfiles()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteProfile(name: String) {
+        do {
+            try profileStore.deleteProfile(name: name)
+            refreshProfiles()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Applies a saved profile: clears customs not in the profile, then applies every profile icon.
+    func applyProfile(name: String) {
+        let entries = profileStore.profileIcons(name: name)
+        let entryIds = Set(entries.map(\.bundleIdentifier))
+        var failures = 0
+        for bundleId in store.storedBundleIdentifiers() where !entryIds.contains(bundleId) {
+            if let app = scanner.apps.first(where: { $0.bundleIdentifier == bundleId }) {
+                if !IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath) { failures += 1 }
+            }
+            try? store.clearIcon(for: bundleId)
+        }
+        for entry in entries {
+            guard let app = scanner.apps.first(where: { $0.bundleIdentifier == entry.bundleIdentifier }) else { continue }
+            do {
+                try store.storeIcon(at: entry.url, for: entry.bundleIdentifier)
+            } catch {
+                failures += 1
+                continue
+            }
+            let stored = store.storedURL(for: entry.bundleIdentifier)
+            if !IconApplier.apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) {
+                failures += 1
+            }
+        }
+        scanner.restart()
+        refreshMenuState()
+        if failures > 0 {
+            errorMessage = "Profile \(name) applied with \(failures) failure(s). Sealed system apps cannot be changed."
         }
     }
 

@@ -7,6 +7,8 @@ struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var dropTargeted = false
     @State private var showBrowse = false
+    @State private var showSaveProfile = false
+    @State private var newProfileName = ""
 
     var body: some View {
         HSplitView {
@@ -37,6 +39,33 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .sheet(isPresented: $showSaveProfile) { saveProfileSheet }
+    }
+
+    private var saveProfileSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Save Current Icons as Profile").font(.headline)
+            Text("Saves the current custom icon for every app. Applying a profile restores originals for apps not in the profile, then applies profile icons.")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("Profile name", text: $newProfileName).onSubmit { saveProfile() }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { showSaveProfile = false }
+                Button("Save") { saveProfile() }
+                    .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+
+    private func saveProfile() {
+        let name = newProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        model.saveProfile(name: name)
+        showSaveProfile = false
+        newProfileName = ""
     }
 
     private var errorBinding: Binding<Bool> {
@@ -75,6 +104,24 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
+        Menu {
+            Button("Save Current as Profile…") { showSaveProfile = true }
+            if model.profiles.isEmpty {
+                Button("No profiles saved") {}.disabled(true)
+            } else {
+                Divider()
+                ForEach(model.profiles, id: \.self) { name in
+                    Menu(name) {
+                        Button("Apply Profile") { model.applyProfile(name: name) }
+                        Button("Delete Profile", role: .destructive) { model.deleteProfile(name: name) }
+                    }
+                }
+            }
+        } label: {
+            Label("Profiles", systemImage: "person.crop.square.stack")
+        }
+        .menuStyle(.borderlessButton)
+        .padding(.horizontal, 8)
         }
         .frame(width: 290)
         .safeAreaInset(edge: .bottom) {
@@ -162,7 +209,7 @@ struct ContentView: View {
     private func chooseIcon(for app: AppRecord) {
         let panel = NSOpenPanel()
         panel.title = "Choose Icon for \(app.name)"
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.image, UTType(filenameExtension: "icon")].compactMap { $0 }
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true

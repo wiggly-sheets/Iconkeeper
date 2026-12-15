@@ -44,7 +44,7 @@ fi
 if [[ -n "$image" ]]; then
   [[ -f "$image" ]] || exit 1
   ext=$(printf %s "${image##*.}" | tr '[:upper:]' '[:lower:]')
-  case "$ext" in icns|png|jpg|jpeg|tiff) ;; *) exit 1 ;; esac
+  case "$ext" in icns|png|jpg|jpeg|tiff|tif|gif|heic|webp) ;; *) exit 1 ;; esac
 fi
 
 exec "$TOOL" "$@"
