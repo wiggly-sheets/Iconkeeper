@@ -104,6 +104,7 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         Menu {
             Button("Save Current as Profile…") { showSaveProfile = true }
             if model.profiles.isEmpty {
@@ -123,6 +124,7 @@ struct ContentView: View {
         .menuStyle(.borderlessButton)
         .padding(.horizontal, 8)
         }
+        .background(Color(nsColor: .windowBackgroundColor))
         .frame(width: 290)
         .safeAreaInset(edge: .bottom) {
             Text("\(model.filteredApps.count) apps")
@@ -164,17 +166,21 @@ struct ContentView: View {
                         }
                     }
                 }
-                HStack(spacing: 12) {
-                    Button("Select Custom Icon…") { chooseIcon(for: app) }
-                        .help("Choose a custom icon file (⌘O)")
-                    Button("Browse macOSIcons…") { showBrowse = true }
-                        .help("Browse macosicons.com icons (⌘B)")
-                    Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
-                        .help("Remove custom icon (⇧⌘R)")
-                        .disabled(!hasCustom)
-                    if IconApplier.isSealedSystemApp(app.path) {
-                        Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
-                            .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Button("Select Custom Icon…") { chooseIcon(for: app) }
+                            .help("Choose a custom icon file (⌘O)")
+                        Button("Browse macOSIcons…") { showBrowse = true }
+                            .help("Browse macosicons.com icons (⌘B)")
+                    }
+                    HStack(spacing: 12) {
+                        Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
+                            .help("Remove custom icon (⇧⌘R)")
+                            .disabled(!hasCustom)
+                        if IconApplier.isSealedSystemApp(app.path) {
+                            Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
+                                .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
+                        }
                     }
                 }
                 Spacer(minLength: 0)
