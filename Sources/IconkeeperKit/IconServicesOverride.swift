@@ -261,8 +261,8 @@ public enum IconServicesOverride {
         p.arguments = ["-axo", "pid,comm"]
         p.standardOutput = pipe
         try? p.run()
-        p.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
         guard let text = String(data: data, encoding: .utf8) else { return }
         for line in text.split(separator: "\n") {
             let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
