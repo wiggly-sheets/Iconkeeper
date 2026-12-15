@@ -1,10 +1,10 @@
 {
-  "fill" : { "automatic-gradient" : "srgb:0.08000,0.30000,0.72000,1.00000" },
+  "fill" : { "automatic-gradient" : "srgb:0.06000,0.13000,0.28000,1.00000" },
   "groups" : [
     {
       "layers" : [
-        { "glass" : true, "image-name" : "front.svg", "name" : "key" },
-        { "glass" : true, "image-name" : "back.svg", "name" : "app-tile" }
+        { "glass" : true, "image-name" : "front.svg", "name" : "front" },
+        { "glass" : true, "image-name" : "back.svg", "name" : "back", "opacity" : 0.85 }
       ],
       "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
       "translucency" : { "enabled" : true, "value" : 0.5 }
