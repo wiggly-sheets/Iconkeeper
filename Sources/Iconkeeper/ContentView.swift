@@ -9,12 +9,13 @@ struct ContentView: View {
     @State private var showBrowse = false
 
     var body: some View {
-        NavigationSplitView {
+        HSplitView {
             sidebar
-        } detail: {
             detail
         }
         .task { model.startIfNeeded() }
+        .onAppear { updateWindowTitle() }
+        .onChange(of: model.selectedApp?.name) { _, _ in updateWindowTitle() }
         .onChange(of: model.filteredApps) { _, apps in
             if model.selectionPath == nil { model.selectionPath = apps.first?.path }
         }
@@ -31,28 +32,45 @@ struct ContentView: View {
 
     private var sidebar: some View {
         @Bindable var model = model
-        return List(model.filteredApps, selection: $model.selectionPath) { app in
-            HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
-                    .resizable().scaledToFit().frame(width: 24, height: 24)
-                Text(app.name).lineLimit(1)
-                Spacer()
-                if model.store.hasCustomIcon(for: app.bundleIdentifier) {
-                    Text("Custom").font(.caption).foregroundStyle(.secondary)
+        return VStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                TextField("Search", text: $model.searchText).textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.18)))
+            .padding(.horizontal, 8)
+            List(model.filteredApps, selection: $model.selectionPath) { app in
+                HStack(spacing: 8) {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                        .resizable().scaledToFit().frame(width: 24, height: 24)
+                    Text(app.name).lineLimit(1)
+                    Spacer()
+                    if model.store.hasCustomIcon(for: app.bundleIdentifier) {
+                        Text("Custom").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: 40)
+                .tag(app.path)
+            }
+            .listStyle(.sidebar)
+            .overlay {
+                if model.filteredApps.isEmpty {
+                    ContentUnavailableView(
+                        "No Apps",
+                        systemImage: "app.badge",
+                        description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
+                    )
                 }
             }
-            .tag(app.path)
         }
-        .navigationSplitViewColumnWidth(min: 240, ideal: 300)
-        .searchable(text: $model.searchText, prompt: "Search apps")
-        .overlay {
-            if model.filteredApps.isEmpty {
-                ContentUnavailableView(
-                    "No Apps",
-                    systemImage: "app.badge",
-                    description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
-                )
-            }
+        .frame(width: 290)
+    }
+
+    private func updateWindowTitle() {
+        if let name = model.selectedApp?.name {
+            NSApp.mainWindow?.title = "Iconkeeper – \(name)"
         }
     }
 
@@ -63,8 +81,8 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 20) {
                     previewBox(path: app.path)
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach([128, 96, 64, 32, 16], id: \.self) { size in
+                    VStack(spacing: 28) {
+                        ForEach([180, 92, 24, 16], id: \.self) { size in
                             iconView(path: app.path, size: CGFloat(size))
                         }
                     }
@@ -75,21 +93,15 @@ struct ContentView: View {
                     Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
                         .disabled(!hasCustom)
                 }
-                Text("\(app.bundleIdentifier) · \(app.path)")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                Text(hasCustom ? "Custom icon stored. Helper reapplies it after app updates." : "Drop an icon file here, or choose one.")
-                    .font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(24)
+            .padding(20)
             .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
                 loadDroppedItem(providers, app: app)
                 return true
             }
-            .navigationTitle(app.name)
             .sheet(isPresented: $showBrowse) {
                 BrowseIconsView(app: app)
             }
@@ -101,11 +113,11 @@ struct ContentView: View {
 
     private func previewBox(path: String) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.secondary.opacity(0.35))
-            iconView(path: path, size: 224)
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(Color.secondary.opacity(0.4))
+            iconView(path: path, size: 320)
         }
-        .frame(width: 248, height: 248)
+        .frame(width: 400, height: 400)
         .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
     }
 

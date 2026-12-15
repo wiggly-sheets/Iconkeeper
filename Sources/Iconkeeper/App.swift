@@ -12,10 +12,10 @@ struct IconkeeperApp: App {
         Window("Iconkeeper", id: "main") {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 760, minHeight: 480)
+                .frame(minWidth: 920, minHeight: 500)
         }
-        .defaultSize(width: 1020, height: 660)
-        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1140, height: 640)
+        .windowStyle(.titleBar)
         Settings {
             SettingsView()
                 .environment(model)
