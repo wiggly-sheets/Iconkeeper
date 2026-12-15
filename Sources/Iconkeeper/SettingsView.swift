@@ -29,7 +29,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .contentMargins(.top, 8, for: .scrollContent)
         .frame(width: 520)
         .onAppear { apiKey = model.apiKeyStore.load() ?? "" }
