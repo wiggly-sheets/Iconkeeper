@@ -12,6 +12,7 @@ struct BrowseIconsView: View {
     @State private var searched = false
     @State private var applyingID: String?
     @State private var errorMessage: String?
+    @FocusState private var searchFocused
 
     private var apiKey: String? { model.apiKeyStore.load() }
 
@@ -21,9 +22,11 @@ struct BrowseIconsView: View {
                 Text("Icons for \(app.name)").font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
             }
             HStack(spacing: 8) {
                 TextField("Search macosicons.com", text: $query)
+                    .focused($searchFocused)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { Task { await search() } }
                 Button("Search") { Task { await search() } }
@@ -31,13 +34,14 @@ struct BrowseIconsView: View {
                 if loading { ProgressView() }
             }
             if let errorMessage {
-                Text(errorMessage).font(.caption).foregroundStyle(.red)
+                Text(errorMessage).font(.caption).foregroundStyle(Color(nsColor: .systemRed))
             }
             content
         }
         .padding(16)
-        .frame(width: 780)
+        .frame(minWidth: 640, idealWidth: 780)
         .task {
+            searchFocused = true
             if query.isEmpty {
                 query = app.name.replacingOccurrences(of: ".app", with: "")
             }
@@ -79,7 +83,7 @@ struct BrowseIconsView: View {
                             }
                             .padding(8)
                             .frame(maxWidth: .infinity)
-                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                         }
                         .buttonStyle(.plain)
                         .disabled(applyingID != nil)

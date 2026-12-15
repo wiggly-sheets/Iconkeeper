@@ -9,6 +9,8 @@ struct ContentView: View {
     @State private var showBrowse = false
     @State private var showSaveProfile = false
     @State private var newProfileName = ""
+    @FocusState private var newProfileFocused
+    @SceneStorage("selectionPath") private var savedSelection: String?
 
     var body: some View {
         HSplitView {
@@ -29,7 +31,11 @@ struct ContentView: View {
             if let app = model.selectedApp { chooseIcon(for: app) }
         }
         .onChange(of: model.browseRequest) { _, _ in showBrowse = true }
-        .onAppear { updateWindowTitle() }
+        .onAppear {
+            if let savedSelection, model.selectionPath == nil { model.selectionPath = savedSelection }
+            updateWindowTitle()
+        }
+        .onChange(of: model.selectionPath) { _, new in savedSelection = new }
         .onChange(of: model.selectedApp?.name) { _, _ in updateWindowTitle() }
         .onChange(of: model.filteredApps) { _, apps in
             if model.selectionPath == nil { model.selectionPath = apps.first?.path }
@@ -47,10 +53,13 @@ struct ContentView: View {
             Text("Save Current Icons as Profile").font(.headline)
             Text("Saves the current custom icon for every app. Applying a profile restores originals for apps not in the profile, then applies profile icons.")
                 .font(.caption).foregroundStyle(.secondary)
-            TextField("Profile name", text: $newProfileName).onSubmit { saveProfile() }
+            TextField("Profile name", text: $newProfileName)
+                .focused($newProfileFocused)
+                .onSubmit { saveProfile() }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { showSaveProfile = false }
+                    .keyboardShortcut(.cancelAction)
                 Button("Save") { saveProfile() }
                     .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
@@ -58,6 +67,7 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(width: 360)
+        .onAppear { newProfileFocused = true }
     }
 
     private func saveProfile() {
@@ -159,7 +169,7 @@ struct ContentView: View {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 20) {
-                    previewBox(path: app.path)
+                    previewBox(app: app)
                     VStack(spacing: 28) {
                         ForEach([180, 92, 24, 16], id: \.self) { size in
                             iconView(path: app.path, size: CGFloat(size))
@@ -201,14 +211,20 @@ struct ContentView: View {
         }
     }
 
-    private func previewBox(path: String) -> some View {
+    private func previewBox(app: AppRecord) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(Color.secondary.opacity(0.4))
-            iconView(path: path, size: 320)
+            iconView(path: app.path, size: 320)
         }
         .frame(width: 400, height: 400)
         .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+        .contextMenu {
+            Button("Select Custom Icon…") { chooseIcon(for: app) }
+            Button("Browse macOSIcons…") { showBrowse = true }
+            Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
+                .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier))
+        }
     }
 
     private func iconView(path: String, size: CGFloat) -> some View {
