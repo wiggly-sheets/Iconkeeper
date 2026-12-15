@@ -1,86 +1,34 @@
 import AppKit
-import SwiftData
+import ServiceManagement
 import SwiftUI
-
-// Iconkeeper
-//   Iconkeeper                      the app
-//   APP_STORE=<file> Iconkeeper     use another database (tests, experiments)
-//   APP_SNAPSHOT=<dir> Iconkeeper   save a PNG of every sidebar page and Settings tab in light and dark mode, then quit
-//   APP_SEED=1 Iconkeeper           fill an empty /tmp store with sample items (tools/snap.sh)
-//   Iconkeeper --selftest           run the self-test on a /tmp store and quit with 0 or 1 (tools/selftest.sh)
-//   APP_ACCENT=<id> Iconkeeper      run with another accent from Theme.all (UI/Theme.swift)
-//   APP_GRID=1 Iconkeeper           draw the 8 pt grid and the layout probes over the window
+import IconkeeperKit
 
 @main
 struct IconkeeperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel(container: Store.makeContainer())
+    @State private var model = AppModel()
 
     var body: some Scene {
         Window("Iconkeeper", id: "main") {
             ContentView()
                 .environment(model)
-                .themed()
-                .overlay { if GridOverlay.enabled { GridOverlay() } }
                 .frame(minWidth: 760, minHeight: 480)
         }
-        .modelContainer(model.container)
-        .defaultSize(width: 1100, height: 720)
+        .defaultSize(width: 1020, height: 660)
         .windowToolbarStyle(.unified)
-        .commands {
-            SidebarCommands()
-            ToolbarCommands()
-            CommandGroup(replacing: .newItem) {
-                Button("New Item") { model.addItem() }
-                    .keyboardShortcut("n")
-            }
-        }
-
-        Settings {
-            SettingsView()
-                .environment(model)
-                .themed()
-        }
-        .windowResizability(.contentSize)
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Started from a terminal, the process is not a foreground app yet.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        do {
+            try SMAppService.loginItem(identifier: "com.zeb.iconkeeper.helper").register()
+        } catch {
+            print("helper registration failed: \(error.localizedDescription)")
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-
-    /// The self-test's result becomes the exit code, after a normal quit.
-    func applicationWillTerminate(_ notification: Notification) {
-        if SelfTest.requested { exit(SelfTest.exitCode) }
-    }
-}
-
-/// Where the data lives: ~/Library/Application Support/Iconkeeper/Iconkeeper.store
-enum Store {
-    /// True when APP_STORE points somewhere else (tests, snapshots, seed data).
-    static var isOverridden: Bool {
-        !(ProcessInfo.processInfo.environment["APP_STORE"] ?? "").isEmpty
-    }
-
-    static var url: URL {
-        if let path = ProcessInfo.processInfo.environment["APP_STORE"], !path.isEmpty {
-            return URL(fileURLWithPath: path)
-        }
-        let dir = URL.applicationSupportDirectory.appending(path: "Iconkeeper", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appending(path: "Iconkeeper.store")
-    }
-
-    static func makeContainer() -> ModelContainer {
-        do {
-            return try ModelContainer(for: Item.self, configurations: ModelConfiguration(url: url))
-        } catch {
-            fatalError("Could not open the database at \(url.path): \(error)")
-        }
-    }
 }

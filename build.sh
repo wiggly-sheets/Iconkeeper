@@ -1,7 +1,6 @@
 #!/bin/zsh
-# Builds Iconkeeper and installs it to ~/Applications/Iconkeeper.app.
-# Build products live in ~/Library/Developer/Iconkeeper, outside the repo
-# (and outside Dropbox or iCloud, which would try to sync them).
+# Builds Iconkeeper (app + login-item helper) and installs to /Applications/Iconkeeper.app.
+# Build products live in ~/Library/Developer/Iconkeeper, outside the repo.
 #
 # Usage: ./build.sh            release build, install
 #        ./build.sh --debug    debug build, install
@@ -9,12 +8,11 @@
 set -euo pipefail
 here=${0:A:h}
 name="Iconkeeper"
+helper="IconkeeperHelper"
 scratch="$HOME/Library/Developer/$name/build"
 config=release
 [[ " $* " == *" --debug "* ]] && config=debug
 
-# Sign with your Apple Development certificate when you have one (Xcode >
-# Settings > Accounts). Otherwise sign ad hoc, which is fine for your own Mac.
 identity="${SIGN_IDENTITY:-}"
 if [[ -z "$identity" ]]; then
   identity=$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 -o '"Apple Development: [^"]*"' | tr -d '"' || true)
@@ -28,8 +26,8 @@ grep -E "error|warning|Build complete" "$build_log" | grep -v "^\[" || true
 rm -f "$build_log"
 [[ "$build_ok" == 1 ]] || { echo "build failed"; exit 1; }
 bin="$scratch/$config/$name"
-[[ -x "$bin" ]] || { echo "build failed"; exit 1; }
-# swift build can report success while an edited file failed to compile. Catch that.
+helper_bin="$scratch/$config/$helper"
+[[ -x "$bin" && -x "$helper_bin" ]] || { echo "build failed: missing binary"; exit 1; }
 stale=$(find "$here/Sources" -name '*.swift' -newer "$bin" | head -1)
 if [[ -n "$stale" ]]; then
   echo "build failed: binary is older than $stale"
@@ -37,13 +35,12 @@ if [[ -n "$stale" ]]; then
   exit 1
 fi
 
-app="$HOME/Applications/$name.app"
-mkdir -p "$HOME/Applications"
+stamp=$(date +%Y%m%d%H%M)
+app="/Applications/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$name"
-sed -e "s/__BUILD__/$(date +%Y%m%d%H%M)/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
-# The icon: Icon/AppIcon.icon -> Resources/Assets.car + AppIcon.icns, rebuilt when it changed.
+sed -e "s/__BUILD__/$stamp/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 if [[ -d "$here/Icon/AppIcon.icon" ]]; then
   car="$here/Resources/Assets.car"
   if [[ ! -f "$car" || -n "$(find "$here/Icon/AppIcon.icon" -newer "$car" | head -1)" ]]; then
@@ -51,6 +48,15 @@ if [[ -d "$here/Icon/AppIcon.icon" ]]; then
   fi
   cp -X "$car" "$here/Resources/AppIcon.icns" "$app/Contents/Resources/"
 fi
+
+# Helper login-item app: Contents/Library/LoginItems/Iconkeeper Helper.app
+helper_app="$app/Contents/Library/LoginItems/$name Helper.app"
+mkdir -p "$helper_app/Contents/MacOS" "$helper_app/Contents/Resources"
+cp "$helper_bin" "$helper_app/Contents/MacOS/$helper"
+sed -e "s/__BUILD__/$stamp/" "$here/HelperInfo.plist.in" > "$helper_app/Contents/Info.plist"
+xattr -cr "$helper_app"
+codesign --force --sign "$identity" "$helper_app" 2>&1 | grep -v "replacing existing signature" || true
+
 xattr -cr "$app"
 codesign --force --sign "$identity" "$app" 2>&1 | grep -v "replacing existing signature" || true
 echo "installed $app (signed: ${identity})"

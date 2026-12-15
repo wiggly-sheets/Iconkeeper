@@ -1,91 +1,116 @@
-import SwiftData
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+import IconkeeperKit
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
+    @State private var dropTargeted = false
 
     var body: some View {
         NavigationSplitView {
             sidebar
-        } content: {
-            ItemList(page: model.sidebar ?? .all)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 320)
         } detail: {
-            ItemDetail()
+            detail
         }
-        .task {
-            SeedData.insertIfRequested(into: model)
-            SelfTest.runIfRequested(model: model)
-            Snapshot.runIfRequested(model: model, openSettings: openSettings)
+        .task { model.startIfNeeded() }
+        .onChange(of: model.filteredApps) { _, apps in
+            if model.selectionPath == nil { model.selectionPath = apps.first?.path }
         }
+        .alert("Unable to Change Icon", isPresented: errorBinding) {
+            Button("OK") { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
     }
 
     private var sidebar: some View {
         @Bindable var model = model
-        return List(SidebarItem.allCases, selection: $model.sidebar) { page in
-            Label(page.title, systemImage: page.symbol)
-                .tag(page)
-        }
-        .navigationSplitViewColumnWidth(min: 180, ideal: 212)
-    }
-}
-
-struct ItemList: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.modelContext) private var context
-    @Query(sort: \Item.createdAt, order: .reverse) private var items: [Item]
-    let page: SidebarItem
-
-    private var visible: [Item] {
-        page == .starred ? items.filter(\.isStarred) : items
-    }
-
-    var body: some View {
-        @Bindable var model = model
-        List(visible, selection: $model.selection) { item in
-            Label(item.title, systemImage: item.isStarred ? "star.fill" : "circle")
-                .tag(item.id)
-                .contextMenu {
-                    Button("Delete", role: .destructive) { context.delete(item) }
+        return List(model.filteredApps, selection: $model.selectionPath) { app in
+            HStack(spacing: 8) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                    .resizable().scaledToFit().frame(width: 24, height: 24)
+                Text(app.name).lineLimit(1)
+                Spacer()
+                if model.store.hasCustomIcon(for: app.bundleIdentifier) {
+                    Text("Custom").font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            .tag(app.path)
         }
+        .navigationSplitViewColumnWidth(min: 240, ideal: 300)
+        .searchable(text: $model.searchText, prompt: "Search apps")
         .overlay {
-            if visible.isEmpty {
+            if model.filteredApps.isEmpty {
                 ContentUnavailableView(
-                    "No Items",
-                    systemImage: page.symbol,
-                    description: Text("Press Command-N to add one.")
+                    "No Apps",
+                    systemImage: "app.badge",
+                    description: Text("Iconkeeper only looks in the Applications folder. This list may be empty while Spotlight is indexing.")
                 )
             }
         }
-        .navigationTitle(page.title)
-        .toolbar {
-            ToolbarItem {
-                Button("New Item", systemImage: "plus") { model.addItem() }
-                    .help("Add an item (Command-N)")
-            }
-        }
     }
-}
 
-struct ItemDetail: View {
-    @Environment(AppModel.self) private var model
-    @Query private var items: [Item]
-
-    var body: some View {
-        if let item = items.first(where: { $0.id == model.selection }) {
-            @Bindable var item = item
-            Form {
-                TextField("Title", text: $item.title)
-                Toggle("Starred", isOn: $item.isStarred)
-                TextField("Notes", text: $item.notes, axis: .vertical)
-                    .lineLimit(4...)
+    @ViewBuilder
+    private var detail: some View {
+        if let app = model.selectedApp {
+            let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
+            VStack(spacing: 16) {
+                iconView(path: app.path, size: 128)
+                Text(app.name).font(.title2)
+                Text(app.bundleIdentifier).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(app.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                HStack(spacing: 12) {
+                    Button("Choose Icon…") { chooseIcon(for: app) }
+                    Button("Restore Original") { model.restoreOriginalIcon(app: app) }
+                        .disabled(!hasCustom)
+                }
+                Text(hasCustom ? "Custom icon stored. Helper reapplies it after app updates." : "Drop an icon file here, or choose one.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .formStyle(.grouped)
-            } else {
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+            .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+            .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+                loadDroppedItem(providers, app: app)
+                return true
+            }
+        } else {
             ContentUnavailableView("No Selection", systemImage: "sidebar.right")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+        }
+    }
+
+    private func iconView(path: String, size: CGFloat) -> some View {
+        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+            .resizable().scaledToFit().frame(width: size, height: size)
+    }
+
+    private func chooseIcon(for app: AppRecord) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Icon for \(app.name)"
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if panel.runModal() == .OK, let url = panel.url {
+            model.applyIcon(at: url, to: app)
+        }
+    }
+
+    private func loadDroppedItem(_ providers: [NSItemProvider], app: AppRecord) {
+        guard let provider = providers.first else { return }
+        let model = self.model
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            var url: URL?
+            if let urlValue = item as? URL { url = urlValue }
+            if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
+            guard let url else { return }
+            Task { @MainActor in model.applyIcon(at: url, to: app) }
+        }
     }
 }
