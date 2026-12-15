@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import IconkeeperKit
 
@@ -8,7 +9,7 @@ final class AppModel {
     let apiKeyStore = APIKeyStore()
     /// Bundled privileged tool for root-owned bundles; nil when running unbundled (tests/dev).
     let privilegedToolPath = Bundle.main.path(forResource: "IconkeeperTool", ofType: nil)
-    var selectionPath: String?
+    var selectionPath: String? { didSet { refreshMenuState() } }
     var searchText = ""
     var errorMessage: String?
     /// Increment to ask ContentView to open picker / browse sheet (menu commands, context menus).
@@ -38,15 +39,19 @@ final class AppModel {
             errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
             return
         }
-        do {
-            try store.storeIcon(at: url, for: app.bundleIdentifier)
-            guard IconApplier.apply(imageURL: url, toAppPath: app.path, privilegedToolPath: privilegedToolPath) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            scanner.restart()
-        } catch {
-            errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name). (\(error.localizedDescription))"
+        let previous = store.data(for: app.bundleIdentifier)
+        guard let newData = try? Data(contentsOf: url) else {
+            errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
+            return
         }
+        if applyTransition(app: app, storedData: newData, sourceURL: url) {
+            registerUndo(app: app, previous: previous, current: newData)
+            scanner.restart()
+        } else {
+            _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
+            errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
+        }
+        refreshMenuState()
     }
 
     func restoreOriginalIcon(app: AppRecord) {
@@ -54,12 +59,54 @@ final class AppModel {
             errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
             return
         }
+        let previous = store.data(for: app.bundleIdentifier)
+        _ = applyTransition(app: app, storedData: nil, sourceURL: nil)
+        registerUndo(app: app, previous: previous, current: nil)
+        scanner.restart()
+        refreshMenuState()
+    }
+
+    private func applyTransition(app: AppRecord, storedData: Data?, sourceURL: URL?) -> Bool {
         do {
-            try store.clearIcon(for: app.bundleIdentifier)
-            _ = IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
-            scanner.restart()
+            if let storedData {
+                try store.storeIcon(data: storedData, for: app.bundleIdentifier)
+            } else {
+                try store.clearIcon(for: app.bundleIdentifier)
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            return false
         }
+        if let sourceURL {
+            return IconApplier.apply(imageURL: sourceURL, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
+        }
+        if let storedData {
+            let temp = FileManager.default.temporaryDirectory
+                .appending(path: "iconkeeper-undo-\(UUID().uuidString)")
+            guard (try? storedData.write(to: temp)) != nil else { return false }
+            defer { try? FileManager.default.removeItem(at: temp) }
+            return IconApplier.apply(imageURL: temp, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
+        }
+        return IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
+    }
+
+    private func registerUndo(app: AppRecord, previous: Data?, current: Data?) {
+        guard let undoManager = NSApp.mainWindow?.undoManager else { return }
+        undoManager.setActionName(current == nil ? "Restore Original Icon" : "Apply Custom Icon")
+        undoManager.registerUndo(withTarget: self) { target in
+            let model = target
+            MainActor.assumeIsolated {
+                _ = model.applyTransition(app: app, storedData: previous, sourceURL: nil)
+                model.registerUndo(app: app, previous: current, current: previous)
+                model.scanner.restart()
+                model.refreshMenuState()
+            }
+        }
+    }
+
+    func refreshMenuState() {
+        MenuState.shared.update(
+            hasSelection: selectedApp != nil,
+            hasCustomIcon: selectedApp.map { store.hasCustomIcon(for: $0.bundleIdentifier) } ?? false
+        )
     }
 }

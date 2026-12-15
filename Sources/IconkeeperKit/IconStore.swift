@@ -33,6 +33,15 @@ public struct IconStore: Sendable {
         try FileManager.default.copyItem(at: source, to: dest)
     }
 
+    public func storeIcon(data: Data, for bundleIdentifier: String) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: storedURL(for: bundleIdentifier), options: .atomic)
+    }
+
+    public func data(for bundleIdentifier: String) -> Data? {
+        try? Data(contentsOf: storedURL(for: bundleIdentifier))
+    }
+
     public func clearIcon(for bundleIdentifier: String) throws {
         let dest = storedURL(for: bundleIdentifier)
         if FileManager.default.fileExists(atPath: dest.path) {

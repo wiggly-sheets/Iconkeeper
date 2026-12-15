@@ -22,4 +22,18 @@ import Testing
         #expect(!store.hasCustomIcon(for: "com.example.app"))
         #expect(store.storedBundleIdentifiers().isEmpty)
     }
+
+    @Test func dataRoundTrip() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "IconkeeperTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = IconStore(root: root)
+        let bytes = Data([9, 8, 7, 6])
+
+        try store.storeIcon(data: bytes, for: "com.example.data")
+        #expect(store.data(for: "com.example.data") == bytes)
+        try store.storeIcon(data: Data([1]), for: "com.example.data")
+        #expect(store.data(for: "com.example.data") == Data([1]))
+        #expect(store.data(for: "com.example.missing") == nil)
+    }
 }
