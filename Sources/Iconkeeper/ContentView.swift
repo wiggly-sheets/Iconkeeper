@@ -13,8 +13,9 @@ struct ContentView: View {
     @SceneStorage("selectionPath") private var savedSelection: String?
 
     var body: some View {
-        HSplitView {
+        NavigationSplitView {
             sidebar
+        } detail: {
             detail
         }
         .task {
@@ -33,10 +34,8 @@ struct ContentView: View {
         .onChange(of: model.browseRequest) { _, _ in showBrowse = true }
         .onAppear {
             if let savedSelection, model.selectionPath == nil { model.selectionPath = savedSelection }
-            updateWindowTitle()
         }
         .onChange(of: model.selectionPath) { _, new in savedSelection = new }
-        .onChange(of: model.selectedApp?.name) { _, _ in updateWindowTitle() }
         .onChange(of: model.filteredApps) { _, apps in
             if model.selectionPath == nil { model.selectionPath = apps.first?.path }
         }
@@ -84,16 +83,7 @@ struct ContentView: View {
 
     private var sidebar: some View {
         @Bindable var model = model
-        // Manual field: .searchable sidebar placement needs a NavigationSplitView sidebar column.
         return VStack(spacing: 8) {
-            HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                TextField("Search apps", text: $model.searchText).textFieldStyle(.plain)
-            }
-            .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
-            .padding(.horizontal, 8)
             List(model.filteredApps, selection: $model.selectionPath) { app in
             HStack(spacing: 8) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
@@ -115,6 +105,7 @@ struct ContentView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search apps")
         Menu {
             Button("Save Current as Profile…") { showSaveProfile = true }
             if model.profiles.isEmpty {
@@ -135,7 +126,7 @@ struct ContentView: View {
         .padding(.horizontal, 8)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .frame(width: 290)
+        .navigationSplitViewColumnWidth(min: 240, ideal: 300)
         .safeAreaInset(edge: .bottom) {
             Text("\(model.filteredApps.count) apps")
                 .font(.caption).foregroundStyle(.secondary)
@@ -157,17 +148,14 @@ struct ContentView: View {
         model.selectionPath = app.path
     }
 
-    private func updateWindowTitle() {
-        if let name = model.selectedApp?.name {
-            NSApp.mainWindow?.title = name
-        }
-    }
+
 
     @ViewBuilder
     private var detail: some View {
         if let app = model.selectedApp {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
             VStack(alignment: .leading, spacing: 16) {
+                Text(app.name).font(.title2)
                 HStack(alignment: .top, spacing: 20) {
                     previewBox(app: app)
                     VStack(spacing: 28) {
@@ -204,6 +192,17 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showBrowse) {
                 BrowseIconsView(app: app)
+            }
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { chooseIcon(for: app) } label: { Label("Select Custom Icon", systemImage: "photo") }
+                        .help("Choose a custom icon file (⌘O)")
+                    Button { showBrowse = true } label: { Label("Browse macOSIcons", systemImage: "magnifyingglass") }
+                        .help("Browse macosicons.com icons (⌘B)")
+                    Button { model.restoreOriginalIcon(app: app) } label: { Label("Restore Original Icon", systemImage: "arrow.uturn.backward") }
+                        .help("Remove custom icon (⇧⌘R)")
+                        .disabled(!hasCustom)
+                }
             }
         } else {
             ContentUnavailableView("No Selection", systemImage: "sidebar.right")

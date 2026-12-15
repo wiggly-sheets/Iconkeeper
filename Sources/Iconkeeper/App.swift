@@ -38,6 +38,8 @@ struct IconkeeperApp: App {
         .defaultSize(width: 1140, height: 640)
         .windowStyle(.titleBar)
         .commands {
+            SidebarCommands()
+            ToolbarCommands()
             CommandGroup(after: .appInfo) {
                 if menu.helperEnabled {
                     Button("Remove Helper…") { model.removeHelper() }
