@@ -36,7 +36,7 @@ struct BrowseIconsView: View {
             content
         }
         .padding(16)
-        .frame(width: 780, height: 560)
+        .frame(width: 780)
         .task {
             if query.isEmpty {
                 query = app.name.replacingOccurrences(of: ".app", with: "")
@@ -86,6 +86,7 @@ struct BrowseIconsView: View {
                     }
                 }
             }
+            .frame(maxHeight: 480)
         }
     }
 

@@ -16,6 +16,14 @@ public enum IconApplier {
         return runPrivileged(args: ["clear", path], toolPath: privilegedToolPath)
     }
 
+    /// True for bundles on the sealed system volume (after resolving symlinks
+    /// like /Applications/Safari.app). That volume is read-only: even root
+    /// cannot write the Icon\r file, SIP setting irrelevant.
+    public static func isSealedSystemApp(_ path: String) -> Bool {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return resolved.hasPrefix("/System/")
+    }
+
     /// Runs IconkeeperTool via an admin-password prompt. Used for root-owned
     /// bundles (system/App Store apps), which direct setIcon cannot touch.
     /// Helper reapply stays direct-only so it never prompts in the background.

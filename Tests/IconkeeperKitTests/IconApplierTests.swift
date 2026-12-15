@@ -72,4 +72,10 @@ struct IconApplierTests {
         #expect(IconApplier.currentIconMatches(storedURL: png, appPath: app.path))
         #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record]) == 0)
     }
+
+    @Test @MainActor func sealedSystemAppDetection() {
+        #expect(IconApplier.isSealedSystemApp("/System/Library/CoreServices/Finder.app"))
+        #expect(IconApplier.isSealedSystemApp("/Applications/Safari.app"))
+        #expect(!IconApplier.isSealedSystemApp("/Applications/TextEdit.app"))
+    }
 }

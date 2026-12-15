@@ -14,6 +14,10 @@ struct ContentView: View {
             detail
         }
         .task { model.startIfNeeded() }
+        .onChange(of: model.chooseRequest) { _, _ in
+            if let app = model.selectedApp { chooseIcon(for: app) }
+        }
+        .onChange(of: model.browseRequest) { _, _ in showBrowse = true }
         .onAppear { updateWindowTitle() }
         .onChange(of: model.selectedApp?.name) { _, _ in updateWindowTitle() }
         .onChange(of: model.filteredApps) { _, apps in
@@ -32,45 +36,62 @@ struct ContentView: View {
 
     private var sidebar: some View {
         @Bindable var model = model
+        // Manual field: .searchable sidebar placement needs a NavigationSplitView sidebar column.
         return VStack(spacing: 8) {
             HStack(spacing: 4) {
                 Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                TextField("Search", text: $model.searchText).textFieldStyle(.plain)
+                TextField("Search apps", text: $model.searchText).textFieldStyle(.plain)
             }
             .padding(.horizontal, 6).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.18)))
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
             .padding(.horizontal, 8)
             List(model.filteredApps, selection: $model.selectionPath) { app in
-                HStack(spacing: 8) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
-                        .resizable().scaledToFit().frame(width: 24, height: 24)
-                    Text(app.name).lineLimit(1)
-                    Spacer()
-                    if model.store.hasCustomIcon(for: app.bundleIdentifier) {
-                        Text("Custom").font(.caption).foregroundStyle(.secondary)
-                    }
+            HStack(spacing: 8) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                    .resizable().scaledToFit().frame(width: 24, height: 24)
+                Text(app.name).lineLimit(1)
+                Spacer()
+                if model.store.hasCustomIcon(for: app.bundleIdentifier) {
+                    Text("Custom").font(.caption).foregroundStyle(.secondary)
                 }
-                .frame(height: 40)
-                .tag(app.path)
             }
-            .listStyle(.sidebar)
-            .overlay {
-                if model.filteredApps.isEmpty {
-                    ContentUnavailableView(
-                        "No Apps",
-                        systemImage: "app.badge",
-                        description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
-                    )
-                }
+            .frame(height: 40)
+            .tag(app.path)
+            .contextMenu {
+                Button("Select Custom Icon…") { select(app); model.requestChoose() }
+                Button("Browse macOSIcons…") { select(app); model.requestBrowse() }
+                Button("Restore Original Icon") { select(app); model.restoreOriginalIcon(app: app) }
+                    .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier))
             }
         }
+        .listStyle(.sidebar)
+        }
         .frame(width: 290)
+        .safeAreaInset(edge: .bottom) {
+            Text("\(model.filteredApps.count) apps")
+                .font(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+        }
+        .overlay {
+            if model.filteredApps.isEmpty {
+                ContentUnavailableView(
+                    "No Apps",
+                    systemImage: "app.badge",
+                    description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
+                )
+            }
+        }
+    }
+
+    private func select(_ app: AppRecord) {
+        model.selectionPath = app.path
     }
 
     private func updateWindowTitle() {
         if let name = model.selectedApp?.name {
-            NSApp.mainWindow?.title = "Iconkeeper – \(name)"
+            NSApp.mainWindow?.title = name
         }
     }
 
@@ -89,8 +110,11 @@ struct ContentView: View {
                 }
                 HStack(spacing: 12) {
                     Button("Select Custom Icon…") { chooseIcon(for: app) }
+                        .help("Choose a custom icon file (⌘O)")
                     Button("Browse macOSIcons…") { showBrowse = true }
+                        .help("Browse macosicons.com icons (⌘B)")
                     Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
+                        .help("Remove custom icon (⇧⌘R)")
                         .disabled(!hasCustom)
                 }
                 Spacer(minLength: 0)

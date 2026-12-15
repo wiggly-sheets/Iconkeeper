@@ -9,11 +9,8 @@ struct SettingsView: View {
         Form {
             Section("macOSIcons.com") {
                 SecureField("API key", text: $apiKey)
-                HStack(spacing: 8) {
-                    Button("Save") { save() }
-                    Button("Remove") { remove() }
-                        .disabled(apiKey.isEmpty && model.apiKeyStore.load() == nil)
-                }
+                    .onSubmit { save() }
+                    .onChange(of: apiKey) { _, _ in save() }
                 if let status {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }
@@ -31,20 +28,11 @@ struct SettingsView: View {
     }
 
     private func save() {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != (model.apiKeyStore.load() ?? "") else { return }
         do {
             try model.apiKeyStore.save(apiKey)
-            status = apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "Removed." : "Saved in Keychain."
-        } catch {
-            status = error.localizedDescription
-        }
-    }
-
-    private func remove() {
-        apiKey = ""
-        do {
-            try model.apiKeyStore.delete()
-            status = "Removed."
+            status = trimmed.isEmpty ? "Removed — no key stored." : "Saved in Keychain."
         } catch {
             status = error.localizedDescription
         }

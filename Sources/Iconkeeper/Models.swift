@@ -11,6 +11,9 @@ final class AppModel {
     var selectionPath: String?
     var searchText = ""
     var errorMessage: String?
+    /// Increment to ask ContentView to open picker / browse sheet (menu commands, context menus).
+    var chooseRequest = 0
+    var browseRequest = 0
 
     var filteredApps: [AppRecord] {
         let q = searchText.trimmingCharacters(in: .whitespaces)
@@ -27,7 +30,14 @@ final class AppModel {
         scanner.start()
     }
 
+    func requestChoose() { chooseRequest += 1 }
+    func requestBrowse() { browseRequest += 1 }
+
     func applyIcon(at url: URL, to app: AppRecord) {
+        if IconApplier.isSealedSystemApp(app.path) {
+            errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
+            return
+        }
         do {
             try store.storeIcon(at: url, for: app.bundleIdentifier)
             guard IconApplier.apply(imageURL: url, toAppPath: app.path, privilegedToolPath: privilegedToolPath) else {
@@ -35,15 +45,15 @@ final class AppModel {
             }
             scanner.restart()
         } catch {
-            if app.path.hasPrefix("/System/") || app.path.contains("/System/Applications/") {
-                errorMessage = "System apps need an administrator password and SIP disabled to change their icon. (\(error.localizedDescription))"
-            } else {
-                errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name). (\(error.localizedDescription))"
-            }
+            errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name). (\(error.localizedDescription))"
         }
     }
 
     func restoreOriginalIcon(app: AppRecord) {
+        if IconApplier.isSealedSystemApp(app.path) {
+            errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
+            return
+        }
         do {
             try store.clearIcon(for: app.bundleIdentifier)
             _ = IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
