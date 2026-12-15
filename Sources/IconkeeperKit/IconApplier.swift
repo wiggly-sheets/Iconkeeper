@@ -3,13 +3,41 @@ import Foundation
 
 @MainActor
 public enum IconApplier {
-    public static func apply(imageURL: URL, toAppPath path: String) -> Bool {
+    public static func apply(imageURL: URL, toAppPath path: String, privilegedToolPath: String? = nil) -> Bool {
         guard let image = NSImage(contentsOf: imageURL) else { return false }
-        return NSWorkspace.shared.setIcon(image, forFile: path, options: [])
+        if NSWorkspace.shared.setIcon(image, forFile: path, options: []) { return true }
+        guard let privilegedToolPath else { return false }
+        return runPrivileged(args: ["apply", imageURL.path, path], toolPath: privilegedToolPath)
     }
 
-    public static func clear(appPath path: String) -> Bool {
-        NSWorkspace.shared.setIcon(nil, forFile: path, options: [])
+    public static func clear(appPath path: String, privilegedToolPath: String? = nil) -> Bool {
+        if NSWorkspace.shared.setIcon(nil, forFile: path, options: []) { return true }
+        guard let privilegedToolPath else { return false }
+        return runPrivileged(args: ["clear", path], toolPath: privilegedToolPath)
+    }
+
+    /// Runs IconkeeperTool via an admin-password prompt. Used for root-owned
+    /// bundles (system/App Store apps), which direct setIcon cannot touch.
+    /// Helper reapply stays direct-only so it never prompts in the background.
+    private static func runPrivileged(args: [String], toolPath: String) -> Bool {
+        let command = ([toolPath] + args).map(shellQuote).joined(separator: " ")
+        let script = "do shell script \"" + command + "\" with administrator privileges"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     public static func currentIconMatches(storedURL: URL, appPath: String) -> Bool {

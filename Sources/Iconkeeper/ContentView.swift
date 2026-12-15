@@ -6,6 +6,7 @@ import IconkeeperKit
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var dropTargeted = false
+    @State private var showBrowse = false
 
     var body: some View {
         NavigationSplitView {
@@ -49,7 +50,7 @@ struct ContentView: View {
                 ContentUnavailableView(
                     "No Apps",
                     systemImage: "app.badge",
-                    description: Text("Iconkeeper only looks in the Applications folder. This list may be empty while Spotlight is indexing.")
+                    description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
                 )
             }
         }
@@ -59,30 +60,53 @@ struct ContentView: View {
     private var detail: some View {
         if let app = model.selectedApp {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
-            VStack(spacing: 16) {
-                iconView(path: app.path, size: 128)
-                Text(app.name).font(.title2)
-                Text(app.bundleIdentifier).foregroundStyle(.secondary).textSelection(.enabled)
-                Text(app.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .top, spacing: 20) {
+                    previewBox(path: app.path)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach([128, 96, 64, 32, 16], id: \.self) { size in
+                            iconView(path: app.path, size: CGFloat(size))
+                        }
+                    }
+                }
                 HStack(spacing: 12) {
-                    Button("Choose Icon…") { chooseIcon(for: app) }
-                    Button("Restore Original") { model.restoreOriginalIcon(app: app) }
+                    Button("Select Custom Icon…") { chooseIcon(for: app) }
+                    Button("Browse macOSIcons…") { showBrowse = true }
+                    Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
                         .disabled(!hasCustom)
                 }
+                Text("\(app.bundleIdentifier) · \(app.path)")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
                 Text(hasCustom ? "Custom icon stored. Helper reapplies it after app updates." : "Drop an icon file here, or choose one.")
                     .font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(24)
             .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
                 loadDroppedItem(providers, app: app)
                 return true
             }
+            .navigationTitle(app.name)
+            .sheet(isPresented: $showBrowse) {
+                BrowseIconsView(app: app)
+            }
         } else {
             ContentUnavailableView("No Selection", systemImage: "sidebar.right")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func previewBox(path: String) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.secondary.opacity(0.35))
+            iconView(path: path, size: 224)
+        }
+        .frame(width: 248, height: 248)
+        .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
     }
 
     private func iconView(path: String, size: CGFloat) -> some View {

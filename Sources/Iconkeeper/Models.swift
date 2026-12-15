@@ -5,6 +5,9 @@ import IconkeeperKit
 final class AppModel {
     let scanner = ApplicationsScanner()
     let store = IconStore()
+    let apiKeyStore = APIKeyStore()
+    /// Bundled privileged tool for root-owned bundles; nil when running unbundled (tests/dev).
+    let privilegedToolPath = Bundle.main.path(forResource: "IconkeeperTool", ofType: nil)
     var selectionPath: String?
     var searchText = ""
     var errorMessage: String?
@@ -27,19 +30,23 @@ final class AppModel {
     func applyIcon(at url: URL, to app: AppRecord) {
         do {
             try store.storeIcon(at: url, for: app.bundleIdentifier)
-            guard IconApplier.apply(imageURL: url, toAppPath: app.path) else {
+            guard IconApplier.apply(imageURL: url, toAppPath: app.path, privilegedToolPath: privilegedToolPath) else {
                 throw CocoaError(.fileWriteUnknown)
             }
             scanner.restart()
         } catch {
-            errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name). (\(error.localizedDescription))"
+            if app.path.hasPrefix("/System/") || app.path.contains("/System/Applications/") {
+                errorMessage = "System apps need an administrator password and SIP disabled to change their icon. (\(error.localizedDescription))"
+            } else {
+                errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name). (\(error.localizedDescription))"
+            }
         }
     }
 
     func restoreOriginalIcon(app: AppRecord) {
         do {
             try store.clearIcon(for: app.bundleIdentifier)
-            _ = IconApplier.clear(appPath: app.path)
+            _ = IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
             scanner.restart()
         } catch {
             errorMessage = error.localizedDescription

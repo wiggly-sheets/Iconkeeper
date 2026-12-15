@@ -1,0 +1,120 @@
+import SwiftUI
+import IconkeeperKit
+
+struct BrowseIconsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let app: AppRecord
+
+    @State private var query = ""
+    @State private var hits: [MacOSIconsHit] = []
+    @State private var loading = false
+    @State private var searched = false
+    @State private var applyingID: String?
+    @State private var errorMessage: String?
+
+    private var apiKey: String? { model.apiKeyStore.load() }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Icons for \(app.name)").font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+            }
+            HStack(spacing: 8) {
+                TextField("Search macosicons.com", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { Task { await search() } }
+                Button("Search") { Task { await search() } }
+                    .disabled(apiKey == nil || loading)
+                if loading { ProgressView() }
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+            content
+        }
+        .padding(16)
+        .frame(width: 780, height: 560)
+        .task {
+            if query.isEmpty {
+                query = app.name.replacingOccurrences(of: ".app", with: "")
+            }
+            await search()
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if apiKey == nil {
+            ContentUnavailableView(
+                "API Key Needed",
+                systemImage: "key",
+                description: Text("Add your macosicons.com API key in Settings to browse icons.")
+            )
+            SettingsLink { Text("Open Settings") }
+        } else if !loading && searched && hits.isEmpty {
+            ContentUnavailableView(
+                "No Icons Found",
+                systemImage: "magnifyingglass",
+                description: Text("No icons matched \"\(query)\".")
+            )
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], spacing: 12) {
+                    ForEach(hits) { hit in
+                        Button { apply(hit) } label: {
+                            VStack(spacing: 6) {
+                                AsyncImage(url: URL(string: hit.lowResPngUrl)) { image in
+                                    image.resizable().scaledToFit()
+                                } placeholder: {
+                                    ProgressView()
+                                }
+                                .frame(height: 96)
+                                Text(hit.appName).lineLimit(1)
+                                Text("by \(hit.credit ?? "unknown") · macosicons.com")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                if applyingID == hit.id { ProgressView() }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(applyingID != nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private func search() async {
+        guard let apiKey else { return }
+        loading = true
+        errorMessage = nil
+        defer { loading = false; searched = true }
+        do {
+            hits = try await MacOSIconsClient(apiKey: apiKey).search(query: query)
+        } catch {
+            errorMessage = error.localizedDescription
+            hits = []
+        }
+    }
+
+    private func apply(_ hit: MacOSIconsHit) {
+        guard let apiKey else { return }
+        applyingID = hit.id
+        Task {
+            defer { applyingID = nil }
+            do {
+                let url = try await MacOSIconsClient(apiKey: apiKey).downloadIcon(hit)
+                defer { try? FileManager.default.removeItem(at: url) }
+                model.applyIcon(at: url, to: app)
+                if model.errorMessage == nil { dismiss() }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}

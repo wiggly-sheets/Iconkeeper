@@ -16,6 +16,10 @@ struct IconkeeperApp: App {
         }
         .defaultSize(width: 1020, height: 660)
         .windowToolbarStyle(.unified)
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
     }
 }
 

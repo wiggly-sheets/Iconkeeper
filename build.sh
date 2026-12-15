@@ -40,6 +40,9 @@ app="/Applications/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$name"
+tool_bin="$scratch/$config/IconkeeperTool"
+[[ -x "$tool_bin" ]] || { echo "build failed: missing IconkeeperTool binary"; exit 1; }
+cp "$tool_bin" "$app/Contents/Resources/IconkeeperTool"
 sed -e "s/__BUILD__/$stamp/" "$here/Info.plist.in" > "$app/Contents/Info.plist"
 if [[ -d "$here/Icon/AppIcon.icon" ]]; then
   car="$here/Resources/Assets.car"

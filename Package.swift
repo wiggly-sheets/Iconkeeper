@@ -16,6 +16,7 @@ let package = Package(
             dependencies: ["IconkeeperKit"],
             swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
+        .executableTarget(name: "IconkeeperTool"),
         .testTarget(name: "IconkeeperKitTests", dependencies: ["IconkeeperKit"]),
     ]
 )
