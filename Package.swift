@@ -5,7 +5,14 @@ let package = Package(
     name: "Iconkeeper",
     platforms: [.macOS(.v26)],
     targets: [
-        .target(name: "IconkeeperKit"),
+        .target(
+            name: "IconServicesBridge",
+            path: "Sources/IconServicesBridge",
+            publicHeadersPath: "include",
+            cSettings: [.unsafeFlags(["-fno-objc-arc"])],
+            linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Foundation")]
+        ),
+        .target(name: "IconkeeperKit", dependencies: ["IconServicesBridge"]),
         .executableTarget(
             name: "Iconkeeper",
             dependencies: ["IconkeeperKit"],

@@ -11,11 +11,34 @@ TOOL="$DIR/IconkeeperTool"
 [[ -x "$TOOL" ]] || exit 1
 
 mode=${1:?}
-case "$mode" in apply|clear) ;; *) exit 1 ;; esac
 
 reject_ctrl() {
   case "$1" in *$'\n'*|*$'\r'*) exit 1 ;; esac
 }
+
+if [[ "$mode" == "install-units" ]]; then
+  [[ $# -eq 2 ]] || exit 1
+  dir=$2
+  reject_ctrl "$dir"
+  [[ ! -L "$dir" && -d "$dir" ]] || exit 1
+  caller=${SUDO_USER:-$(whoami)}
+  uid=$(id -u "$caller")
+  [[ "$dir" == "/private/tmp/iconkeeper-units-$uid" ]] || exit 1
+  real=$(realpath "$dir")
+  [[ "$real" == "$dir" ]] || exit 1
+  [[ "$(stat -f %u "$dir")" == "$uid" ]] || exit 1
+  shopt -s nullglob
+  files=("$dir"/*)
+  [[ ${#files[@]} -gt 0 ]] || exit 1
+  for f in "${files[@]}"; do
+    [[ -f "$f" && ! -L "$f" ]] || exit 1
+    n=$(basename "$f")
+    [[ "$n" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\.isdata$ ]] || exit 1
+  done
+  exec "$TOOL" install-units "$dir"
+fi
+
+case "$mode" in apply|clear) ;; *) exit 1 ;; esac
 
 if [[ "$mode" == "apply" ]]; then
   [[ $# -eq 3 ]] || exit 1

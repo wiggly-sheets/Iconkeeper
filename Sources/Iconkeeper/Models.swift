@@ -104,10 +104,6 @@ final class AppModel {
     }
 
     func applyIcon(at url: URL, to app: AppRecord) {
-        if IconApplier.isSealedSystemApp(app.path) {
-            errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
-            return
-        }
         let preparedURL: URL
         do {
             preparedURL = try IconSource.prepare(at: url)
@@ -115,6 +111,7 @@ final class AppModel {
             errorMessage = error.localizedDescription
             return
         }
+        let sealed = IconApplier.isSealedSystemApp(app.path)
         let previous = store.data(for: app.bundleIdentifier)
         guard let newData = try? Data(contentsOf: preparedURL) else {
             errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
@@ -124,25 +121,44 @@ final class AppModel {
             registerUndo(app: app, previous: previous, current: newData)
             scanner.restart()
         } else {
-            _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
-            errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
+            if !sealed { _ = applyTransition(app: app, storedData: previous, sourceURL: nil) }
+            errorMessage = sealed
+                ? "Could not override \(app.name) through the macOS IconServices cache."
+                : "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
         }
         refreshMenuState()
     }
 
     func restoreOriginalIcon(app: AppRecord) {
-        if IconApplier.isSealedSystemApp(app.path) {
-            errorMessage = "\(app.name) lives on the sealed, read-only system volume. macOS blocks icon changes there, even with SIP disabled and administrator rights."
-            return
-        }
         let previous = store.data(for: app.bundleIdentifier)
-        _ = applyTransition(app: app, storedData: nil, sourceURL: nil)
+        if !applyTransition(app: app, storedData: nil, sourceURL: nil) {
+            errorMessage = "Could not restore the original icon for \(app.name)."
+        }
         registerUndo(app: app, previous: previous, current: nil)
         scanner.restart()
         refreshMenuState()
     }
 
     private func applyTransition(app: AppRecord, storedData: Data?, sourceURL: URL?) -> Bool {
+        if IconApplier.isSealedSystemApp(app.path) {
+            if let storedData {
+                let applied: Bool
+                if let sourceURL {
+                    applied = IconServicesOverride.apply(imageURL: sourceURL, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath)
+                } else {
+                    let temp = FileManager.default.temporaryDirectory
+                        .appending(path: "iconkeeper-undo-\(UUID().uuidString)")
+                    guard (try? storedData.write(to: temp)) != nil else { return false }
+                    applied = IconServicesOverride.apply(imageURL: temp, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath)
+                    try? FileManager.default.removeItem(at: temp)
+                }
+                guard applied else { return false }
+                return (try? store.storeIcon(data: storedData, for: app.bundleIdentifier)) != nil
+            }
+            guard IconServicesOverride.restore(bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath) else { return false }
+            try? store.clearIcon(for: app.bundleIdentifier)
+            return true
+        }
         do {
             if let storedData {
                 try store.storeIcon(data: storedData, for: app.bundleIdentifier)
@@ -221,7 +237,10 @@ final class AppModel {
         var failures = 0
         for bundleId in store.storedBundleIdentifiers() where !entryIds.contains(bundleId) {
             if let app = scanner.apps.first(where: { $0.bundleIdentifier == bundleId }) {
-                if !IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath) { failures += 1 }
+                let ok = IconApplier.isSealedSystemApp(app.path)
+                    ? IconServicesOverride.restore(bundleIdentifier: bundleId, privilegedToolPath: privilegedToolPath)
+                    : IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
+                if !ok { failures += 1 }
             }
             try? store.clearIcon(for: bundleId)
         }
@@ -234,14 +253,15 @@ final class AppModel {
                 continue
             }
             let stored = store.storedURL(for: entry.bundleIdentifier)
-            if !IconApplier.apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) {
-                failures += 1
-            }
+            let ok = IconApplier.isSealedSystemApp(app.path)
+                ? IconServicesOverride.apply(imageURL: stored, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath)
+                : IconApplier.apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
+            if !ok { failures += 1 }
         }
         scanner.restart()
         refreshMenuState()
         if failures > 0 {
-            errorMessage = "Profile \(name) applied with \(failures) failure(s). Sealed system apps cannot be changed."
+            errorMessage = "Profile \(name) applied with \(failures) failure(s)."
         }
     }
 
