@@ -23,7 +23,10 @@ if [[ "$mode" == "install-units" ]]; then
   [[ ! -L "$dir" && -d "$dir" ]] || exit 1
   caller=${SUDO_USER:-$(whoami)}
   uid=$(id -u "$caller")
-  [[ "$dir" == "/private/tmp/iconkeeper-units-$uid" ]] || exit 1
+  case "$dir" in
+    "/private/tmp/iconkeeper-units-$uid"|"/private/tmp/iconkeeper-units-$uid"-*) ;;
+    *) exit 1 ;;
+  esac
   real=$(realpath "$dir")
   [[ "$real" == "$dir" ]] || exit 1
   [[ "$(stat -f %u "$dir")" == "$uid" ]] || exit 1
@@ -32,6 +35,7 @@ if [[ "$mode" == "install-units" ]]; then
   [[ ${#files[@]} -gt 0 ]] || exit 1
   for f in "${files[@]}"; do
     [[ -f "$f" && ! -L "$f" ]] || exit 1
+    [[ "$(stat -f %l "$f")" == "1" ]] || exit 1
     n=$(basename "$f")
     [[ "$n" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\.isdata$ ]] || exit 1
   done
@@ -42,8 +46,8 @@ case "$mode" in apply|clear) ;; *) exit 1 ;; esac
 
 if [[ "$mode" == "apply" ]]; then
   [[ $# -eq 3 ]] || exit 1
-  app=$2
-  image=$3
+  image=$2
+  app=$3
 else
   [[ $# -eq 2 ]] || exit 1
   app=$2
@@ -65,9 +69,16 @@ if [[ "$(stat -f %u "$real")" != "$(id -u "$caller")" ]]; then
 fi
 
 if [[ -n "$image" ]]; then
-  [[ -f "$image" ]] || exit 1
-  ext=$(printf %s "${image##*.}" | tr '[:upper:]' '[:lower:]')
-  case "$ext" in icns|png|jpg|jpeg|tiff|tif|gif|heic|webp) ;; *) exit 1 ;; esac
+  [[ -f "$image" && ! -L "$image" ]] || exit 1
+  # Extensionless files are stored icons; the tool validates image content.
+  if [[ "$image" == *.* ]]; then
+    ext=$(printf %s "${image##*.}" | tr '[:upper:]' '[:lower:]')
+    case "$ext" in icns|png|jpg|jpeg|tiff|tif|gif|heic|webp) ;; *) exit 1 ;; esac
+  fi
 fi
 
-exec "$TOOL" "$@"
+if [[ "$mode" == "apply" ]]; then
+  exec "$TOOL" apply "$image" "$real"
+else
+  exec "$TOOL" clear "$real"
+fi

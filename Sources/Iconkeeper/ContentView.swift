@@ -8,6 +8,9 @@ struct ContentView: View {
     @State private var dropTargeted = false
     @State private var showBrowse = false
     @State private var showSaveProfile = false
+    @State private var applyProfileName: String?
+    @State private var deleteProfileName: String?
+    @State private var overwriteProfileName: String?
     @State private var newProfileName = ""
     @FocusState private var newProfileFocused
     @SceneStorage("selectionPath") private var savedSelection: String?
@@ -45,6 +48,42 @@ struct ContentView: View {
             Text(model.errorMessage ?? "")
         }
         .sheet(isPresented: $showSaveProfile) { saveProfileSheet }
+        .confirmationDialog(
+            "Apply Profile?",
+            isPresented: Binding(get: { applyProfileName != nil }, set: { if !$0 { applyProfileName = nil } })
+        ) {
+            Button("Apply Profile") {
+                if let name = applyProfileName { model.applyProfile(name: name) }
+                applyProfileName = nil
+            }
+            Button("Cancel", role: .cancel) { applyProfileName = nil }
+        } message: {
+            Text("Applying replaces your current custom icons, restoring originals for apps not in the profile \(applyProfileName ?? "").")
+        }
+        .confirmationDialog(
+            "Delete Profile?",
+            isPresented: Binding(get: { deleteProfileName != nil }, set: { if !$0 { deleteProfileName = nil } })
+        ) {
+            Button("Delete Profile", role: .destructive) {
+                if let name = deleteProfileName { model.deleteProfile(name: name) }
+                deleteProfileName = nil
+            }
+            Button("Cancel", role: .cancel) { deleteProfileName = nil }
+        } message: {
+            Text("Delete saved profile \(deleteProfileName ?? "")? Current icons stay unchanged.")
+        }
+        .confirmationDialog(
+            "Replace Existing Profile?",
+            isPresented: Binding(get: { overwriteProfileName != nil }, set: { if !$0 { overwriteProfileName = nil } })
+        ) {
+            Button("Replace Profile", role: .destructive) {
+                if let name = overwriteProfileName { performSaveProfile(name) }
+                overwriteProfileName = nil
+            }
+            Button("Cancel", role: .cancel) { overwriteProfileName = nil }
+        } message: {
+            Text("A profile named \(overwriteProfileName ?? "") already exists. Replace its saved icons?")
+        }
     }
 
     private var saveProfileSheet: some View {
@@ -72,6 +111,14 @@ struct ContentView: View {
     private func saveProfile() {
         let name = newProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
+        if model.profiles.contains(name) {
+            overwriteProfileName = name
+            return
+        }
+        performSaveProfile(name)
+    }
+
+    private func performSaveProfile(_ name: String) {
         model.saveProfile(name: name)
         showSaveProfile = false
         newProfileName = ""
@@ -114,8 +161,8 @@ struct ContentView: View {
                 Divider()
                 ForEach(model.profiles, id: \.self) { name in
                     Menu(name) {
-                        Button("Apply Profile") { model.applyProfile(name: name) }
-                        Button("Delete Profile", role: .destructive) { model.deleteProfile(name: name) }
+                        Button("Apply Profile") { applyProfileName = name }
+                        Button("Delete Profile", role: .destructive) { deleteProfileName = name }
                     }
                 }
             }
@@ -135,11 +182,27 @@ struct ContentView: View {
         }
         .overlay {
             if model.filteredApps.isEmpty {
-                ContentUnavailableView(
-                    "No Apps",
-                    systemImage: "app.badge",
-                    description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
-                )
+                if model.scanner.isLoading {
+                    ContentUnavailableView {
+                        Label("Loading Apps…", systemImage: "hourglass")
+                    } description: {
+                        Text("Scanning Applications and system app folders.")
+                    } actions: {
+                        ProgressView()
+                    }
+                } else if !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    ContentUnavailableView(
+                        "No Results",
+                        systemImage: "magnifyingglass",
+                        description: Text("No apps match \"\(model.searchText)\".")
+                    )
+                } else {
+                    ContentUnavailableView(
+                        "No Apps",
+                        systemImage: "app.badge",
+                        description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
+                    )
+                }
             }
         }
     }
@@ -154,6 +217,7 @@ struct ContentView: View {
     private var detail: some View {
         if let app = model.selectedApp {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
+            ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(app.name).font(.title2)
                 HStack(alignment: .top, spacing: 20) {
@@ -175,13 +239,14 @@ struct ContentView: View {
                         Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
                             .help("Remove custom icon (⇧⌘R)")
                             .disabled(!hasCustom)
-                        if IconApplier.isSealedSystemApp(app.path) {
+                        if hasCustom, IconApplier.isSealedSystemApp(app.path) {
                             Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
                                 .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
                         }
                     }
                 }
                 Spacer(minLength: 0)
+            }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(20)
@@ -250,7 +315,10 @@ struct ContentView: View {
             var url: URL?
             if let urlValue = item as? URL { url = urlValue }
             if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
-            guard let url else { return }
+            guard let url else {
+                Task { @MainActor in model.errorMessage = "Could not read the dropped file as an icon." }
+                return
+            }
             Task { @MainActor in model.applyIcon(at: url, to: app) }
         }
     }

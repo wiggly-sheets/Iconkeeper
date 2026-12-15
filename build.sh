@@ -60,10 +60,12 @@ mkdir -p "$helper_app/Contents/MacOS" "$helper_app/Contents/Resources"
 cp "$helper_bin" "$helper_app/Contents/MacOS/$helper"
 sed -e "s/__BUILD__/$stamp/" "$here/HelperInfo.plist.in" > "$helper_app/Contents/Info.plist"
 xattr -cr "$helper_app"
-codesign --force --sign "$identity" "$helper_app" 2>&1 | grep -v "replacing existing signature" || true
+codesign --force --sign "$identity" "$helper_app"
+codesign --verify --deep --strict "$helper_app"
 
 xattr -cr "$app"
-codesign --force --sign "$identity" "$app" 2>&1 | grep -v "replacing existing signature" || true
+codesign --force --sign "$identity" "$app"
+codesign --verify --deep --strict "$app"
 echo "installed $app (signed: ${identity})"
 
 if [[ " $* " == *" --open "* ]]; then

@@ -42,6 +42,7 @@ public struct APIKeyStore: Sendable {
         let status = SecItemUpdate(baseQuery as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             var add = baseQuery
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             add[kSecValueData as String] = Data(trimmed.utf8)
             let addStatus = SecItemAdd(add as CFDictionary, nil)
             guard addStatus == errSecSuccess else {

@@ -24,7 +24,7 @@ Iconkeeper is a native macOS SwiftUI app that applies custom icons to Mac apps a
 ## Behavior rules
 
 - Custom icons are saved under `~/Library/Application Support/com.zeb.iconkeeper/Custom Icons/` by target bundle identifier. Manual, dropped, browsed, and profile icons all use the same store.
-- Apps in /Applications are found with Spotlight (`NSMetadataQuery`). System apps are found by scanning `/System/Applications`, Utilities, and CoreServices. Spotlight misses /System paths; the scanner must observe both DidFinishGathering and DidUpdate notifications, using raw notification names.
+- Apps in /Applications, ~/Applications, and external volumes (/Volumes) are found with Spotlight (`NSMetadataQuery`). System apps are found by scanning `/System/Applications`, Utilities, and CoreServices once. Spotlight misses /System paths; the scanner must observe both DidFinishGathering and DidUpdate notifications, using raw notification names, and debounces refreshes before merging.
 - Root-owned apps on the Data volume use direct `NSWorkspace.setIcon` first, then the optional sudo helper, then an osascript admin fallback.
 - Sealed system apps (Safari, Finder, etc.) cannot be changed by bundle writes. Iconkeeper overrides their icons through the IconServices cache; see `docs/ICONSERVICES.md`.
 - The main app's login-item helper is registered through SMAppService and prompts at first launch. The privileged helper is separate and installed only from Settings.

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 public enum MacOSIconsError: LocalizedError {
@@ -82,7 +83,14 @@ public struct MacOSIconsClient: Sendable {
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String
-            throw MacOSIconsError.server(message ?? "macosicons.com returned HTTP \(http.statusCode).")
+            switch http.statusCode {
+            case 401, 403:
+                throw MacOSIconsError.server("macosicons.com rejected the API key (HTTP \(http.statusCode)). Check the key in Settings.")
+            case 429:
+                throw MacOSIconsError.server(message ?? "macosicons.com_rate limit or monthly quota reached (HTTP 429). Free keys allow 50 queries/month.")
+            default:
+                throw MacOSIconsError.server(message ?? "macosicons.com returned HTTP \(http.statusCode).")
+            }
         }
         guard let decoded = try? JSONDecoder().decode(SearchResponse.self, from: data) else {
             throw MacOSIconsError.badResponse
@@ -91,17 +99,26 @@ public struct MacOSIconsClient: Sendable {
     }
 
     /// Downloads the best icon file (icns preferred) to a temp file. Caller deletes it.
+    /// Validates HTTPS, HTTP 200, size cap, and that the bytes decode as an image.
     public func downloadIcon(_ hit: MacOSIconsHit) async throws -> URL {
+        var lastError: Error?
         for candidate in [hit.icnsUrl, hit.lowResPngUrl] where !candidate.isEmpty {
-            guard let url = URL(string: candidate) else { continue }
-            let (data, _) = try await URLSession.shared.data(from: url)
-            guard !data.isEmpty else { continue }
-            let ext = url.pathExtension.isEmpty ? "icns" : url.pathExtension
-            let destination = FileManager.default.temporaryDirectory
-                .appendingPathComponent("iconkeeper-download-\(UUID().uuidString).\(ext)")
-            try data.write(to: destination)
-            return destination
+            do {
+                guard let url = URL(string: candidate), url.scheme == "https" else { continue }
+                let (data, response) = try await URLSession.shared.data(from: url)
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 { continue }
+                guard !data.isEmpty, data.count <= 32 * 1024 * 1024, NSImage(data: data) != nil else { continue }
+                let ext = url.pathExtension.isEmpty ? "icns" : url.pathExtension
+                let destination = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("iconkeeper-download-\(UUID().uuidString).\(ext)")
+                try data.write(to: destination)
+                return destination
+            } catch {
+                lastError = error
+                continue
+            }
         }
+        if let lastError { throw lastError }
         throw MacOSIconsError.server("Icon has no downloadable file.")
     }
 }

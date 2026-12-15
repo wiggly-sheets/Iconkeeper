@@ -6,11 +6,14 @@ import Foundation
 @Observable
 public final class ApplicationsScanner {
     public private(set) var apps: [AppRecord] = []
+    public private(set) var isLoading = true
     @ObservationIgnored public var onUpdate: (([AppRecord]) -> Void)?
 
     @ObservationIgnored private let query = NSMetadataQuery()
     @ObservationIgnored private var tokens: [NSObjectProtocol] = []
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var filesystemCache: [AppRecord]?
 
     public init() {}
 
@@ -18,7 +21,11 @@ public final class ApplicationsScanner {
         guard !started else { return }
         started = true
         query.predicate = NSPredicate(format: "kMDItemContentType == 'com.apple.application-bundle'")
-        query.searchScopes = [URL(fileURLWithPath: "/Applications")]
+        query.searchScopes = [
+            URL(fileURLWithPath: "/Applications"),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+            URL(fileURLWithPath: "/Volumes"),
+        ]
         query.valueListAttributes = [
             NSMetadataItemDisplayNameKey,
             NSMetadataItemCFBundleIdentifierKey,
@@ -30,7 +37,7 @@ public final class ApplicationsScanner {
             tokens.append(NotificationCenter.default.addObserver(
                 forName: NSNotification.Name(rawValue: name), object: query, queue: nil
             ) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+                Task { @MainActor in self?.scheduleRefresh() }
             })
         }
         query.start()
@@ -38,10 +45,26 @@ public final class ApplicationsScanner {
     }
 
     public func stop() {
+        refreshTask?.cancel()
+        refreshTask = nil
         if started { query.stop() }
         for token in tokens { NotificationCenter.default.removeObserver(token) }
         tokens = []
         started = false
+    }
+
+    /// Debounced re-read after Spotlight changes (replaces stop/start restart).
+    public func requestRefresh() {
+        scheduleRefresh()
+    }
+
+    private func scheduleRefresh() {
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            refresh()
+        }
     }
 
     public func restart() {
@@ -65,7 +88,8 @@ public final class ApplicationsScanner {
             let path = (directory as NSString).appendingPathComponent(entry)
             let plistPath = path + "/Contents/Info.plist"
             guard let plist = NSDictionary(contentsOfFile: plistPath) as? [String: Any],
-                  let bundleId = plist["CFBundleIdentifier"] as? String, !bundleId.isEmpty
+                  let bundleId = plist["CFBundleIdentifier"] as? String,
+                  IconStore.isValidBundleIdentifier(bundleId)
             else { continue }
             if !includeAgents, isAgent(plist) { continue }
             if requireIcon {
@@ -100,17 +124,19 @@ public final class ApplicationsScanner {
             guard let path = item.value(forAttribute: NSMetadataItemPathKey) as? String,
                   path.hasSuffix(".app"), byPath[path] == nil,
                   let bundleId = item.value(forAttribute: NSMetadataItemCFBundleIdentifierKey) as? String,
-                  !bundleId.isEmpty
+                  IconStore.isValidBundleIdentifier(bundleId)
             else { continue }
             let name = (item.value(forAttribute: NSMetadataItemDisplayNameKey) as? String)
                 ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
             byPath[path] = AppRecord(name: name, bundleIdentifier: bundleId, path: path)
         }
-        for directory in Self.filesystemDirectories {
-            let isCoreServices = directory.hasSuffix("CoreServices")
-            for record in Self.scan(directory: directory, includeAgents: false, requireIcon: isCoreServices) {
-                if byPath[record.path] == nil { byPath[record.path] = record }
+        if filesystemCache == nil {
+            filesystemCache = Self.filesystemDirectories.flatMap { directory in
+                Self.scan(directory: directory, includeAgents: false, requireIcon: directory.hasSuffix("CoreServices"))
             }
+        }
+        for record in filesystemCache ?? [] where byPath[record.path] == nil {
+            byPath[record.path] = record
         }
         // Symlink aliases (e.g. /Applications/Safari.app) point at the same bundle: keep shorter path.
         var byResolved: [String: AppRecord] = [:]
@@ -123,6 +149,9 @@ public final class ApplicationsScanner {
             }
         }
         let records = byResolved.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let changed = records != apps
+        isLoading = false
+        guard changed else { return }
         apps = records
         onUpdate?(records)
     }

@@ -1,8 +1,11 @@
+import AppKit
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var apiKey = ""
+    @State private var savedKey = ""
     @State private var status: String?
 
     var body: some View {
@@ -10,7 +13,16 @@ struct SettingsView: View {
             Section("macOSIcons.com") {
                 SecureField("API key", text: $apiKey)
                     .onSubmit { save() }
-                    .onChange(of: apiKey) { _, _ in save() }
+                HStack {
+                    Button("Save API Key") { save() }
+                        .disabled(trimmedKey == savedKey)
+                    if !savedKey.isEmpty {
+                        Button("Remove Key", role: .destructive) {
+                            apiKey = ""
+                            save()
+                        }
+                    }
+                }
                 if let status {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }
@@ -19,26 +31,71 @@ struct SettingsView: View {
                 Text("Browse credits macosicons.com and the icon creator on every icon. Free keys: 50 queries/month, non-commercial use per site guidelines. Key stored in Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Login Helper") {
+                Text(loginHelperText)
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    if model.helperStatus == .enabled {
+                        Button("Remove Login Helper…", role: .destructive) { model.removeHelper() }
+                    } else {
+                        Button("Install Login Helper…") { model.installHelper() }
+                    }
+                    if model.helperStatus == .requiresApproval {
+                        Button("Open Login Items Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                }
+                Text("The login helper runs at sign-in and reapplies custom icons after apps update, without Iconkeeper open. macOS may ask you to approve it in System Settings > General > Login Items & Extensions.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Privileged Helper") {
                 Text("One-time install lets Iconkeeper change icons on admin-owned apps (App Store and root-owned apps in /Applications) without a password prompt every time. Installs a root-owned helper in /usr/local/lib/iconkeeper plus a sudoers rule scoped to that helper script only.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text(model.privilegedReady ? "Privileged helper: installed and verified." : "Privileged helper: not installed. Root-owned apps fall back to a password prompt per change.")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Install Privileged Helper…") { model.installPrivilegedHelper() }
-                    .disabled(model.privilegedReady)
+                HStack {
+                    Button("Install Privileged Helper…") { model.installPrivilegedHelper() }
+                        .disabled(model.privilegedReady)
+                    if model.privilegedReady {
+                        Button("Remove Privileged Helper…", role: .destructive) { model.removePrivilegedHelper() }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
         .contentMargins(.top, 8, for: .scrollContent)
         .frame(width: 520)
-        .onAppear { apiKey = model.apiKeyStore.load() ?? "" }
+        .onAppear {
+            apiKey = model.apiKeyStore.load() ?? ""
+            savedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            model.refreshHelperStatus()
+            model.refreshPrivileged()
+        }
+    }
+
+    private var trimmedKey: String {
+        apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var loginHelperText: String {
+        switch model.helperStatus {
+        case .enabled: "Login helper: installed and running at sign-in."
+        case .requiresApproval: "Login helper: registered, waiting for approval in System Settings."
+        case .notRegistered: "Login helper: not installed."
+        case .notFound: "Login helper: not installed."
+        @unknown default: "Login helper status unknown."
+        }
     }
 
     private func save() {
-        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != (model.apiKeyStore.load() ?? "") else { return }
+        let trimmed = trimmedKey
+        guard trimmed != savedKey else { return }
         do {
-            try model.apiKeyStore.save(apiKey)
+            try model.apiKeyStore.save(trimmed)
+            savedKey = trimmed
             status = trimmed.isEmpty ? "Removed — no key stored." : "Saved in Keychain."
         } catch {
             status = error.localizedDescription

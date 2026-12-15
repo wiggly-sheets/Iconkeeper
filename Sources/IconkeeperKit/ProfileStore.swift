@@ -1,7 +1,13 @@
 import Foundation
 
-public enum ProfileError: Error {
+public enum ProfileError: LocalizedError {
     case invalidName(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidName(let name): "Invalid profile name \"\(name)\": names cannot be empty, \".\", \"..\", or contain \"/\", \"\\\\\", or control characters."
+        }
+    }
 }
 
 /// Named sets of stored custom icons (profiles/themes).
@@ -29,10 +35,9 @@ public struct IconProfileStore: Sendable {
         return trimmed
     }
 
-    public func listProfiles() -> [String] {
-        guard let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey]) else {
-            return []
-        }
+    public func listProfiles() throws -> [String] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let items = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])
         return items.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .map(\.lastPathComponent)
             .sorted()
@@ -41,13 +46,22 @@ public struct IconProfileStore: Sendable {
     public func saveProfile(name: String, from store: IconStore) throws {
         guard let name = Self.sanitizedName(name) else { throw ProfileError.invalidName(name) }
         let destination = directory.appending(path: name)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil) else { return }
-        for file in files {
-            try FileManager.default.copyItem(at: file, to: destination.appending(path: file.lastPathComponent))
+        let staging = directory.appending(path: name + ".staging-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        do {
+            if FileManager.default.fileExists(atPath: store.directory.path) {
+                let files = try FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil)
+                for file in files {
+                    try FileManager.default.copyItem(at: file, to: staging.appending(path: file.lastPathComponent))
+                }
+            }
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: staging, to: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
     }
 

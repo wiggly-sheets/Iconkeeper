@@ -17,6 +17,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private let store = IconStore()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Sealed system apps (Safari, Finder) are excluded here: reapplying them
+        // needs the IconServices cache override in the main app. Root-owned apps
+        // on the Data volume work via the installed sudo helper when present.
         scanner.onUpdate = { [store] apps in
             _ = IconApplier.reapplyStoredIcons(store: store, apps: apps)
         }

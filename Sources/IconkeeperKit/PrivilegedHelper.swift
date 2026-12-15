@@ -10,8 +10,18 @@ public enum PrivilegedHelperPolicy {
         "/System/Library/CoreServices",
     ]
 
+    /// Escapes a shell command for embedding in an AppleScript double-quoted string.
+    /// Returns nil when the command contains control characters.
+    public static func appleScriptQuoted(_ command: String) -> String? {
+        if command.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return nil }
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"" + escaped + "\""
+    }
+
     public static func isAllowed(appPath: String, userOwnsApp: Bool) -> Bool {
         if appPath.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return false }
+        if appPath.contains("\"") || appPath.contains("\\") { return false }
         guard appPath.hasSuffix(".app") else { return false }
         if (try? FileManager.default.destinationOfSymbolicLink(atPath: appPath)) != nil { return false }
         if userOwnsApp { return true }
@@ -41,8 +51,25 @@ public enum PrivilegedHelperInstaller {
     }
 
     public static func isVerified(bundledTool: URL, bundledHelper: URL) -> Bool {
-        hashesMatch(bundledTool, URL(fileURLWithPath: installedToolPath))
+        let owner = (try? FileManager.default.attributesOfItem(atPath: installDir))?[.ownerAccountName] as? String
+        guard owner == "root" else { return false }
+        return hashesMatch(bundledTool, URL(fileURLWithPath: installedToolPath))
             && hashesMatch(bundledHelper, URL(fileURLWithPath: installedHelperPath))
+    }
+
+    /// Removes the installed helper, sudoers rule, and install directory (one admin prompt).
+    public static func remove() -> Bool {
+        let command = "rm -f /etc/sudoers.d/iconkeeper && rm -rf \(installDir)"
+        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
+        let script = "do shell script " + quoted + " with administrator privileges"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0 && !FileManager.default.fileExists(atPath: installDir)
     }
 
     /// One admin prompt installs root-owned tool + helper and a scoped
@@ -51,19 +78,21 @@ public enum PrivilegedHelperInstaller {
         let user = NSUserName()
         guard PrivilegedHelperPolicy.isValidUsername(user) else { return false }
         let sudoersLine = "\(user) ALL=(root) NOPASSWD: \(installedHelperPath) *"
-        let tmp = "/tmp/.iconkeeper-sudoers.\(ProcessInfo.processInfo.processIdentifier)"
         let steps = [
             "install -d -m 755 \(installDir)",
+            "chown root:wheel \(installDir)",
             "install -m 755 \(shellQuote(bundledTool)) \(installedToolPath)",
             "install -m 755 \(shellQuote(bundledHelper)) \(installedHelperPath)",
             "chown root:wheel \(installedToolPath) \(installedHelperPath)",
-            "printf '%s\\n' \(shellQuote(sudoersLine)) > \(tmp)",
-            "visudo -cf \(tmp)",
-            "install -m 440 \(tmp) /etc/sudoers.d/iconkeeper",
-            "rm -f \(tmp)",
+            "tmp=$(mktemp /tmp/iconkeeper-sudoers.XXXXXX)",
+            "printf '%s\\n' \(shellQuote(sudoersLine)) > \"$tmp\"",
+            "visudo -cf \"$tmp\"",
+            "install -m 440 \"$tmp\" /etc/sudoers.d/iconkeeper",
+            "rm -f \"$tmp\"",
         ]
         let command = steps.joined(separator: " && ")
-        let script = "do shell script \"" + command + "\" with administrator privileges"
+        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
+        let script = "do shell script " + quoted + " with administrator privileges"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]

@@ -42,9 +42,9 @@ struct IconkeeperApp: App {
             ToolbarCommands()
             CommandGroup(after: .appInfo) {
                 if menu.helperEnabled {
-                    Button("Remove Helper…") { model.removeHelper() }
+                    Button("Remove Login Helper…") { model.removeHelper() }
                 } else {
-                    Button("Install Helper…") { model.installHelper() }
+                    Button("Install Login Helper…") { model.installHelper() }
                     if menu.helperRequiresApproval {
                         Button("Open Login Items Settings…") {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {

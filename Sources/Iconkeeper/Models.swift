@@ -119,9 +119,9 @@ final class AppModel {
         }
         if applyTransition(app: app, storedData: newData, sourceURL: preparedURL) {
             registerUndo(app: app, previous: previous, current: newData)
-            scanner.restart()
+            scanner.requestRefresh()
         } else {
-            if !sealed { _ = applyTransition(app: app, storedData: previous, sourceURL: nil) }
+            _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
             errorMessage = sealed
                 ? "Could not override \(app.name) through the macOS IconServices cache."
                 : "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
@@ -131,11 +131,13 @@ final class AppModel {
 
     func restoreOriginalIcon(app: AppRecord) {
         let previous = store.data(for: app.bundleIdentifier)
-        if !applyTransition(app: app, storedData: nil, sourceURL: nil) {
+        if applyTransition(app: app, storedData: nil, sourceURL: nil) {
+            registerUndo(app: app, previous: previous, current: nil)
+            scanner.requestRefresh()
+        } else {
+            _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
             errorMessage = "Could not restore the original icon for \(app.name)."
         }
-        registerUndo(app: app, previous: previous, current: nil)
-        scanner.restart()
         refreshMenuState()
     }
 
@@ -156,9 +158,23 @@ final class AppModel {
                 return (try? store.storeIcon(data: storedData, for: app.bundleIdentifier)) != nil
             }
             guard IconServicesOverride.restore(bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath) else { return false }
-            try? store.clearIcon(for: app.bundleIdentifier)
+            do { try store.clearIcon(for: app.bundleIdentifier) } catch { return false }
             return true
         }
+        // Live change first: if applying fails, the stored copy is untouched.
+        let liveOK: Bool
+        if let sourceURL {
+            liveOK = IconApplier.apply(imageURL: sourceURL, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
+        } else if let storedData {
+            let temp = FileManager.default.temporaryDirectory
+                .appending(path: "iconkeeper-undo-\(UUID().uuidString)")
+            guard (try? storedData.write(to: temp)) != nil else { return false }
+            defer { try? FileManager.default.removeItem(at: temp) }
+            liveOK = IconApplier.apply(imageURL: temp, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
+        } else {
+            liveOK = IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
+        }
+        guard liveOK else { return false }
         do {
             if let storedData {
                 try store.storeIcon(data: storedData, for: app.bundleIdentifier)
@@ -168,17 +184,7 @@ final class AppModel {
         } catch {
             return false
         }
-        if let sourceURL {
-            return IconApplier.apply(imageURL: sourceURL, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
-        }
-        if let storedData {
-            let temp = FileManager.default.temporaryDirectory
-                .appending(path: "iconkeeper-undo-\(UUID().uuidString)")
-            guard (try? storedData.write(to: temp)) != nil else { return false }
-            defer { try? FileManager.default.removeItem(at: temp) }
-            return IconApplier.apply(imageURL: temp, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
-        }
-        return IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
+        return true
     }
 
     private func registerUndo(app: AppRecord, previous: Data?, current: Data?) {
@@ -187,16 +193,30 @@ final class AppModel {
         undoManager.registerUndo(withTarget: self) { target in
             let model = target
             MainActor.assumeIsolated {
-                _ = model.applyTransition(app: app, storedData: previous, sourceURL: nil)
-                model.registerUndo(app: app, previous: current, current: previous)
-                model.scanner.restart()
+                if model.applyTransition(app: app, storedData: previous, sourceURL: nil) {
+                    model.registerUndo(app: app, previous: current, current: previous)
+                }
+                model.scanner.requestRefresh()
                 model.refreshMenuState()
             }
         }
     }
 
     func refreshProfiles() {
-        profiles = profileStore.listProfiles()
+        do {
+            profiles = try profileStore.listProfiles()
+        } catch {
+            profiles = []
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removePrivilegedHelper() {
+        if PrivilegedHelperInstaller.remove() {
+            refreshPrivileged()
+        } else {
+            errorMessage = "Privileged helper removal failed."
+        }
     }
 
     func saveProfile(name: String) {
@@ -235,33 +255,41 @@ final class AppModel {
         let entries = profileStore.profileIcons(name: name)
         let entryIds = Set(entries.map(\.bundleIdentifier))
         var failures = 0
+        var missing: [String] = []
         for bundleId in store.storedBundleIdentifiers() where !entryIds.contains(bundleId) {
-            if let app = scanner.apps.first(where: { $0.bundleIdentifier == bundleId }) {
-                let ok = IconApplier.isSealedSystemApp(app.path)
-                    ? IconServicesOverride.restore(bundleIdentifier: bundleId, privilegedToolPath: privilegedToolPath)
-                    : IconApplier.clear(appPath: app.path, privilegedToolPath: privilegedToolPath)
-                if !ok { failures += 1 }
+            guard let app = scanner.apps.first(where: { $0.bundleIdentifier == bundleId }) else {
+                missing.append(bundleId)
+                try? store.clearIcon(for: bundleId)
+                continue
             }
-            try? store.clearIcon(for: bundleId)
+            let ok = applyTransition(app: app, storedData: nil, sourceURL: nil)
+            if ok {
+                // applyTransition already cleared the stored copy on success.
+            } else {
+                failures += 1
+            }
         }
         for entry in entries {
-            guard let app = scanner.apps.first(where: { $0.bundleIdentifier == entry.bundleIdentifier }) else { continue }
-            do {
-                try store.storeIcon(at: entry.url, for: entry.bundleIdentifier)
-            } catch {
+            guard let app = scanner.apps.first(where: { $0.bundleIdentifier == entry.bundleIdentifier }) else {
+                missing.append(entry.bundleIdentifier)
+                continue
+            }
+            guard let data = try? Data(contentsOf: entry.url) else {
                 failures += 1
                 continue
             }
-            let stored = store.storedURL(for: entry.bundleIdentifier)
-            let ok = IconApplier.isSealedSystemApp(app.path)
-                ? IconServicesOverride.apply(imageURL: stored, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath)
-                : IconApplier.apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath)
-            if !ok { failures += 1 }
+            if !applyTransition(app: app, storedData: data, sourceURL: entry.url) {
+                failures += 1
+            }
         }
-        scanner.restart()
+        scanner.requestRefresh()
         refreshMenuState()
-        if failures > 0 {
-            errorMessage = "Profile \(name) applied with \(failures) failure(s)."
+        if failures > 0 || !missing.isEmpty {
+            var text = "Profile \(name) applied with \(failures) failure(s)."
+            if !missing.isEmpty {
+                text += " Not found on this Mac: \(missing.joined(separator: ", "))."
+            }
+            errorMessage = text
         }
     }
 

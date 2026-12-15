@@ -59,12 +59,12 @@ struct IconProfileStoreTests {
         try store.storeIcon(data: Data([0x69, 0x63, 0x6e, 0x73]), for: "com.example.one")
         try store.storeIcon(data: Data([1, 2, 3]), for: "com.example.two")
         try profiles.saveProfile(name: "Ocean", from: store)
-        #expect(profiles.listProfiles() == ["Ocean"])
+        #expect(try profiles.listProfiles() == ["Ocean"])
         let entries = profiles.profileIcons(name: "Ocean")
         #expect(entries.map(\.bundleIdentifier) == ["com.example.one", "com.example.two"])
         #expect(entries.first.flatMap { try? Data(contentsOf: $0.url) } == Data([0x69, 0x63, 0x6e, 0x73]))
         try profiles.deleteProfile(name: "Ocean")
-        #expect(profiles.listProfiles().isEmpty)
+        #expect(try profiles.listProfiles().isEmpty)
     }
 
     @Test func sanitizedNames() {

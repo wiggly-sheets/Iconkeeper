@@ -23,6 +23,7 @@ struct BrowseIconsView: View {
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(applyingID != nil)
             }
             HStack(spacing: 8) {
                 TextField("Search macosicons.com", text: $query)
@@ -70,15 +71,28 @@ struct BrowseIconsView: View {
                     ForEach(hits) { hit in
                         Button { apply(hit) } label: {
                             VStack(spacing: 6) {
-                                AsyncImage(url: URL(string: hit.lowResPngUrl)) { image in
-                                    image.resizable().scaledToFit()
-                                } placeholder: {
-                                    ProgressView()
+                                AsyncImage(url: URL(string: hit.lowResPngUrl)) { phase in
+                                    switch phase {
+                                    case .success(let image):
+                                        image.resizable().scaledToFit()
+                                    case .failure:
+                                        Image(systemName: "photo").resizable().scaledToFit()
+                                            .foregroundStyle(.secondary)
+                                    case .empty:
+                                        ProgressView()
+                                    @unknown default:
+                                        ProgressView()
+                                    }
                                 }
                                 .frame(height: 96)
                                 Text(hit.appName).lineLimit(1)
-                                Text("by \(hit.credit ?? "unknown") · macosicons.com")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                if let creditUrl = hit.creditUrl, let url = URL(string: creditUrl) {
+                                    Link("by \(hit.credit ?? "unknown") · macosicons.com", destination: url)
+                                        .font(.caption).lineLimit(1)
+                                } else {
+                                    Text("by \(hit.credit ?? "unknown") · macosicons.com")
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
                                 if applyingID == hit.id { ProgressView() }
                             }
                             .padding(8)
@@ -116,7 +130,12 @@ struct BrowseIconsView: View {
                 let url = try await MacOSIconsClient(apiKey: apiKey).downloadIcon(hit)
                 defer { try? FileManager.default.removeItem(at: url) }
                 model.applyIcon(at: url, to: app)
-                if model.errorMessage == nil { dismiss() }
+                if let message = model.errorMessage {
+                    errorMessage = message
+                    model.errorMessage = nil
+                } else {
+                    dismiss()
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }

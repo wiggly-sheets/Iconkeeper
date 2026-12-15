@@ -6,15 +6,17 @@ public enum IconApplier {
     public static func apply(imageURL: URL, toAppPath path: String, privilegedToolPath: String? = nil) -> Bool {
         guard let image = NSImage(contentsOf: imageURL) else { return false }
         if NSWorkspace.shared.setIcon(image, forFile: path, options: []) { return true }
-        guard let privilegedToolPath else { return false }
+        guard privilegedAllowed(path) else { return false }
         if runSudoHelper(args: ["apply", imageURL.path, path]) { return true }
+        guard let privilegedToolPath else { return false }
         return runPrivileged(args: ["apply", imageURL.path, path], toolPath: privilegedToolPath)
     }
 
     public static func clear(appPath path: String, privilegedToolPath: String? = nil) -> Bool {
         if NSWorkspace.shared.setIcon(nil, forFile: path, options: []) { return true }
-        guard let privilegedToolPath else { return false }
+        guard privilegedAllowed(path) else { return false }
         if runSudoHelper(args: ["clear", path]) { return true }
+        guard let privilegedToolPath else { return false }
         return runPrivileged(args: ["clear", path], toolPath: privilegedToolPath)
     }
 
@@ -43,9 +45,18 @@ public enum IconApplier {
         return process.terminationStatus == 0
     }
 
+    private static func privilegedAllowed(_ path: String) -> Bool {
+        let uid = getuid()
+        var userOwns = false
+        var st = stat()
+        if stat(path, &st) == 0 { userOwns = st.st_uid == uid }
+        return PrivilegedHelperPolicy.isAllowed(appPath: path, userOwnsApp: userOwns)
+    }
+
     private static func runPrivileged(args: [String], toolPath: String) -> Bool {
         let command = ([toolPath] + args).map(shellQuote).joined(separator: " ")
-        let script = "do shell script \"" + command + "\" with administrator privileges"
+        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
+        let script = "do shell script " + quoted + " with administrator privileges"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
@@ -71,14 +82,18 @@ public enum IconApplier {
     }
 
     /// Helper pass: reapply every stored icon whose live icon differs. Returns changed count.
-    public static func reapplyStoredIcons(store: IconStore, apps: [AppRecord]) -> Int {
+    /// Direct setIcon first, then the scoped sudo helper when installed (no prompt).
+    /// Sealed-system apps are excluded: their cache overrides need an admin install
+    /// of units, which the background helper must not attempt silently.
+    public static func reapplyStoredIcons(store: IconStore, apps: [AppRecord], privilegedToolPath: String? = nil) -> Int {
         var changed = 0
         let byBundleId = Dictionary(apps.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         for bundleId in store.storedBundleIdentifiers() {
             guard let app = byBundleId[bundleId] else { continue }
             let stored = store.storedURL(for: bundleId)
-            if !currentIconMatches(storedURL: stored, appPath: app.path),
-               apply(imageURL: stored, toAppPath: app.path) {
+            if !isSealedSystemApp(app.path),
+               !currentIconMatches(storedURL: stored, appPath: app.path),
+               apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) {
                 print("Setting custom icon for \(app.name)")
                 changed += 1
             }
@@ -92,17 +107,19 @@ public enum IconApplier {
         return ta == tb
     }
 
+    /// Raw 32x32 RGBA bytes (cheaper and stabler than TIFF re-encoding).
     private static func thumbnail(_ image: NSImage) -> Data? {
         let size = NSSize(width: 32, height: 32)
         guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+            colorSpaceName: .deviceRGB, bytesPerRow: 32 * 4, bitsPerPixel: 32) else { return nil }
         bitmap.size = size
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
         image.draw(in: NSRect(origin: .zero, size: size))
         NSGraphicsContext.restoreGraphicsState()
-        return bitmap.tiffRepresentation
+        guard let data = bitmap.bitmapData else { return nil }
+        return Data(bytes: data, count: 32 * 32 * 4)
     }
 }
