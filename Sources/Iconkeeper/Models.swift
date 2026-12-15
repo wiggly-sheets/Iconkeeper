@@ -201,6 +201,19 @@ final class AppModel {
         }
     }
 
+    /// Creates a Dock wrapper app for sealed-system apps that cannot take a custom icon directly.
+    func createWrapper(for app: AppRecord) {
+        let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")
+        let iconSource = store.hasCustomIcon(for: app.bundleIdentifier) ? store.storedURL(for: app.bundleIdentifier) : nil
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let wrapper = try WrapperAppFactory.createWrapper(for: app, in: directory, iconSourceURL: iconSource)
+            NSWorkspace.shared.activateFileViewerSelecting([wrapper])
+        } catch {
+            errorMessage = "Wrapper creation failed: \(error.localizedDescription)"
+        }
+    }
+
     /// Applies a saved profile: clears customs not in the profile, then applies every profile icon.
     func applyProfile(name: String) {
         let entries = profileStore.profileIcons(name: name)

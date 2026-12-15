@@ -172,6 +172,10 @@ struct ContentView: View {
                     Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
                         .help("Remove custom icon (⇧⌘R)")
                         .disabled(!hasCustom)
+                    if IconApplier.isSealedSystemApp(app.path) {
+                        Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
+                            .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
+                    }
                 }
                 Spacer(minLength: 0)
             }
