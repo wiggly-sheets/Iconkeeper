@@ -1,1 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><g transform="translate(46 40) translate(512 512) rotate(-35) translate(-512 -512)"><path fill-rule="evenodd" d="M440 166 H584 Q642 166 642 224 V372 Q642 430 584 430 H440 Q382 430 382 372 V224 Q382 166 440 166 Z M512 234 A66 66 0 1 0 512 366 A66 66 0 1 0 512 234 Z" fill="#FFFFFF"/><rect x="480" y="414" width="64" height="352" rx="14" fill="#FFFFFF"/><rect x="544" y="640" width="118" height="56" rx="14" fill="#FFFFFF"/><rect x="544" y="714" width="86" height="56" rx="14" fill="#FFFFFF"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <path fill="#FFFFFF" fill-rule="evenodd" d="M 322 322 H 530 A 86 86 0 0 1 616 408 V 616 A 86 86 0 0 1 530 702 H 322 A 86 86 0 0 1 236 616 V 408 A 86 86 0 0 1 322 322 Z M 490 458 A 54 54 0 1 0 490 566 A 54 54 0 1 0 490 458 Z"/>
+</svg>
