@@ -13,7 +13,16 @@ struct ContentView: View {
             sidebar
             detail
         }
-        .task { model.startIfNeeded() }
+        .task {
+            model.startIfNeeded()
+            model.refreshHelperStatus()
+        }
+        .alert("Install Iconkeeper Helper?", isPresented: Binding(get: { model.showHelperPrompt }, set: { model.showHelperPrompt = $0 })) {
+            Button("Install Helper") { model.dismissHelperPrompt(install: true) }
+            Button("Not Now", role: .cancel) { model.dismissHelperPrompt(install: false) }
+        } message: {
+            Text("The helper reapplies your custom icons after apps update, without Iconkeeper open. You can install or remove it anytime from the Iconkeeper menu.")
+        }
         .onChange(of: model.chooseRequest) { _, _ in
             if let app = model.selectedApp { chooseIcon(for: app) }
         }

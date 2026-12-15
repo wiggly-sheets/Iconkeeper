@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import ServiceManagement
 import SwiftUI
 import IconkeeperKit
 
@@ -10,10 +9,17 @@ final class MenuState: ObservableObject {
     static let shared = MenuState()
     @Published private(set) var hasSelection = false
     @Published private(set) var hasCustomIcon = false
+    @Published private(set) var helperEnabled = false
+    @Published private(set) var helperRequiresApproval = false
 
     func update(hasSelection: Bool, hasCustomIcon: Bool) {
         self.hasSelection = hasSelection
         self.hasCustomIcon = hasCustomIcon
+    }
+
+    func updateHelper(enabled: Bool, requiresApproval: Bool) {
+        helperEnabled = enabled
+        helperRequiresApproval = requiresApproval
     }
 }
 
@@ -32,6 +38,20 @@ struct IconkeeperApp: App {
         .defaultSize(width: 1140, height: 640)
         .windowStyle(.titleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                if menu.helperEnabled {
+                    Button("Remove Helper…") { model.removeHelper() }
+                } else {
+                    Button("Install Helper…") { model.installHelper() }
+                    if menu.helperRequiresApproval {
+                        Button("Open Login Items Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                }
+            }
             CommandMenu("Icon") {
                 Button("Select Custom Icon…") { model.requestChoose() }
                     .keyboardShortcut("o", modifiers: .command)
@@ -57,11 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        do {
-            try SMAppService.loginItem(identifier: "com.zeb.iconkeeper.helper").register()
-        } catch {
-            print("helper registration failed: \(error.localizedDescription)")
-        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

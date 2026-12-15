@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import IconkeeperKit
+import ServiceManagement
 
 @Observable
 final class AppModel {
@@ -15,6 +16,15 @@ final class AppModel {
     /// Increment to ask ContentView to open picker / browse sheet (menu commands, context menus).
     var chooseRequest = 0
     var browseRequest = 0
+    private(set) var helperStatus: SMAppService.Status = .notFound
+    var showHelperPrompt = false
+
+    init() {
+        refreshHelperStatus()
+        if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
+            showHelperPrompt = true
+        }
+    }
 
     var filteredApps: [AppRecord] {
         let q = searchText.trimmingCharacters(in: .whitespaces)
@@ -33,6 +43,38 @@ final class AppModel {
 
     func requestChoose() { chooseRequest += 1 }
     func requestBrowse() { browseRequest += 1 }
+
+    func refreshHelperStatus() {
+        helperStatus = SMAppService.loginItem(identifier: "com.zeb.iconkeeper.helper").status
+        MenuState.shared.updateHelper(enabled: helperStatus == .enabled, requiresApproval: helperStatus == .requiresApproval)
+    }
+
+    func dismissHelperPrompt(install: Bool) {
+        UserDefaults.standard.set(true, forKey: "helperPromptSeen")
+        showHelperPrompt = false
+        if install { installHelper() }
+    }
+
+    func installHelper() {
+        do {
+            try SMAppService.loginItem(identifier: "com.zeb.iconkeeper.helper").register()
+            refreshHelperStatus()
+            if helperStatus == .requiresApproval {
+                errorMessage = "Approve Iconkeeper Helper in System Settings > General > Login Items & Extensions, then it runs at login."
+            }
+        } catch {
+            errorMessage = "Helper install failed: \(error.localizedDescription)"
+        }
+    }
+
+    func removeHelper() {
+        do {
+            try SMAppService.loginItem(identifier: "com.zeb.iconkeeper.helper").unregister()
+            refreshHelperStatus()
+        } catch {
+            errorMessage = "Helper removal failed: \(error.localizedDescription)"
+        }
+    }
 
     func applyIcon(at url: URL, to app: AppRecord) {
         if IconApplier.isSealedSystemApp(app.path) {
