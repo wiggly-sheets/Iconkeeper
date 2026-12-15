@@ -94,6 +94,7 @@ public enum IconServicesOverride {
             for r in existing {
                 guard let newUUID = customUnit(forUnitFile: r.unit) else { continue }
                 idx.patchUnit(offset: r.offset, unit: uuidBytes(newUUID)!)
+                idx.setActive(offset: r.offset, 1)
                 let entry = Entry(iconDigest: r.iconDigest, descDigest: r.descDigest, min: r.min, w: r.w, h: r.h,
                                   scale: r.scale, originalUnit: r.unit, offset: r.offset, appended: false, originalActive: r.active)
                 if !knownKeys.contains(entry.key) { backup.entries.append(entry) }
