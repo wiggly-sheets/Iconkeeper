@@ -17,9 +17,12 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private let store = IconStore()
     private var watcher: AppDirectoryWatcher?
     private var extraFoldersObserver: NSObjectProtocol?
+    private var retryTask: Task<Void, Never>?
+    private var reapplyState = IconApplier.ReapplyState()
 
     private func startWatcher() {
         watcher?.stop()
+        watcher = nil
         let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
         let paths = ["/Applications", homeApps, "/Volumes"] + scanner.extraDirectories
         let watcher = AppDirectoryWatcher(paths: paths) { [weak self] in
@@ -27,13 +30,32 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 self?.scanner.requestRefresh()
             }
         }
-        watcher.start()
-        self.watcher = watcher
+        if watcher.start() {
+            self.watcher = watcher
+            retryTask?.cancel()
+            retryTask = nil
+        } else {
+            watcher.stop()
+            scheduleWatcherRetry()
+        }
     }
 
-    private func reloadExtraFolders() {
+    private func scheduleWatcherRetry() {
+        guard retryTask == nil else { return }
+        retryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { return }
+                scanner.requestRefresh()
+                startWatcher()
+            }
+        }
+    }
+
+    private func reloadExtraFolders(_ folders: [String]? = nil) {
         let sharedDefaults = UserDefaults(suiteName: "com.zeb.iconkeeper")
-        let folders = sharedDefaults?.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
+        let folders = folders ?? sharedDefaults?.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
+        guard folders != scanner.extraDirectories else { return }
         scanner.extraDirectories = folders
         startWatcher()
         scanner.requestRefresh()
@@ -43,22 +65,25 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         // Sealed system apps (Safari, Finder) are excluded here: reapplying them
         // needs the IconServices cache override in the main app. Root-owned apps
         // on the Data volume work via the installed sudo helper when present.
-        let sharedDefaults = UserDefaults(suiteName: "com.zeb.iconkeeper")
-        scanner.extraDirectories = sharedDefaults?.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
-        scanner.onUpdate = { [store] apps in
-            _ = IconApplier.reapplyStoredIcons(store: store, apps: apps)
-        }
-        scanner.start()
-        // Spotlight can miss an in-place bundle replacement; watch the folders too.
-        startWatcher()
         extraFoldersObserver = DistributedNotificationCenter.default().addObserver(
             forName: ApplicationsScanner.extraFoldersChangedNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.reloadExtraFolders() }
+        ) { [weak self] notification in
+            let folders = notification.userInfo?[ApplicationsScanner.extraFoldersUserInfoKey] as? [String]
+            Task { @MainActor in self?.reloadExtraFolders(folders) }
         }
+        let sharedDefaults = UserDefaults(suiteName: "com.zeb.iconkeeper")
+        scanner.extraDirectories = sharedDefaults?.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
+        scanner.onUpdate = { [weak self, store] apps in
+            guard let self else { return }
+            _ = IconApplier.reapplyStoredIcons(store: store, apps: apps, state: &self.reapplyState)
+        }
+        // Start watching before the initial scan so updates during startup are caught.
+        startWatcher()
+        scanner.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        retryTask?.cancel()
         if let extraFoldersObserver {
             DistributedNotificationCenter.default().removeObserver(extraFoldersObserver)
         }

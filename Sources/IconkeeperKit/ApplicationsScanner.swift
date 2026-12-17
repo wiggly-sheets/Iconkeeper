@@ -75,8 +75,9 @@ public final class ApplicationsScanner {
         start()
     }
 
-    public static let extraFoldersDefaultsKey = "extraAppFolders"
-    public static let extraFoldersChangedNotification = Notification.Name("com.zeb.iconkeeper.extraFoldersChanged")
+    nonisolated public static let extraFoldersDefaultsKey = "extraAppFolders"
+    nonisolated public static let extraFoldersChangedNotification = Notification.Name("com.zeb.iconkeeper.extraFoldersChanged")
+    nonisolated public static let extraFoldersUserInfoKey = "folders"
 
     /// User app folders scanned directly too, so the list works when Spotlight indexing is off.
     static let userFilesystemDirectories = [

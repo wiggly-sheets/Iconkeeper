@@ -4,7 +4,7 @@ import AppKit
 
 @Suite("IconApplier")
 struct IconApplierTests {
-    private func makePNG(in directory: URL) throws -> URL {
+    private func makePNG(in directory: URL, name: String = "icon.png", red: UInt8 = 220, green: UInt8 = 40, blue: UInt8 = 40) throws -> URL {
         let size = 512
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
@@ -15,14 +15,14 @@ struct IconApplierTests {
         for y in 0..<size {
             for x in 0..<size {
                 let offset = y * bytesPerRow + x * 4
-                data[offset] = 220
-                data[offset + 1] = 40
-                data[offset + 2] = 40
+                data[offset] = red
+                data[offset + 1] = green
+                data[offset + 2] = blue
                 data[offset + 3] = 255
             }
         }
         let png = rep.representation(using: .png, properties: [:])!
-        let url = directory.appendingPathComponent("icon.png")
+        let url = directory.appendingPathComponent(name)
         try png.write(to: url)
         return url
     }
@@ -76,6 +76,24 @@ struct IconApplierTests {
         try FileManager.default.removeItem(at: app.appendingPathComponent("Icon\r"))
         #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record]) == 1)
         #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent("Icon\r").path))
+    }
+
+    @Test @MainActor func reapplyStateSkipsUnchangedBundleLoop() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("iconkeeper-reapply-state-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let png = try makePNG(in: root)
+        let app = try makeDummyApp(in: root)
+        let store = IconStore(root: root.appendingPathComponent("store", isDirectory: true))
+        try store.storeIcon(at: png, for: "com.zeb.dummytest")
+        let record = AppRecord(name: "Dummy", bundleIdentifier: "com.zeb.dummytest", path: app.path)
+
+        var state = IconApplier.ReapplyState()
+        #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record], state: &state) == 1)
+        let alt = try makePNG(in: root, name: "alt.png", red: 40, green: 40, blue: 220)
+        try store.storeIcon(at: alt, for: "com.zeb.dummytest")
+        #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record], state: &state) == 0)
     }
 
     @Test @MainActor func sealedSystemAppDetection() {

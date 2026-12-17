@@ -8,10 +8,12 @@ public final class AppDirectoryWatcher: @unchecked Sendable {
     private let onChange: @Sendable () -> Void
     private let paths: [String]
     private var stream: FSEventStreamRef?
+    private let queueKey = DispatchSpecificKey<Void>()
 
     public init(paths: [String], onChange: @escaping @Sendable () -> Void) {
         self.paths = paths.filter { FileManager.default.fileExists(atPath: $0) }
         self.onChange = onChange
+        queue.setSpecific(key: queueKey, value: ())
     }
 
     @discardableResult
@@ -19,9 +21,12 @@ public final class AppDirectoryWatcher: @unchecked Sendable {
         guard stream == nil, !paths.isEmpty else { return stream != nil }
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
+            info: Unmanaged.passRetained(self).toOpaque(),
             retain: nil,
-            release: nil,
+            release: { info in
+                guard let info else { return }
+                Unmanaged<AppDirectoryWatcher>.fromOpaque(info).release()
+            },
             copyDescription: nil
         )
         let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
@@ -35,24 +40,34 @@ public final class AppDirectoryWatcher: @unchecked Sendable {
         guard let created = FSEventStreamCreate(
             kCFAllocatorDefault, callback, &context, paths as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5, flags
-        ) else { return false }
+        ) else {
+            if let info = context.info { Unmanaged<AppDirectoryWatcher>.fromOpaque(info).release() }
+            return false
+        }
         stream = created
         FSEventStreamSetDispatchQueue(created, queue)
         guard FSEventStreamStart(created) else {
+            stream = nil
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
-            stream = nil
             return false
         }
         return true
     }
 
     public func stop() {
-        guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        self.stream = nil
+        let stopStream = {
+            guard let stream = self.stream else { return }
+            self.stream = nil
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+        }
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            stopStream()
+        } else {
+            queue.sync(execute: stopStream)
+        }
     }
 
     deinit { stop() }

@@ -3,6 +3,11 @@ import Foundation
 
 @MainActor
 public enum IconApplier {
+    /// Per-helper memory so a cached icon mismatch cannot reapply in a loop.
+    public struct ReapplyState: Sendable {
+        var appliedSignatures: [String: String] = [:]
+        public init() {}
+    }
     public static func apply(imageURL: URL, toAppPath path: String, privilegedToolPath: String? = nil) -> Bool {
         guard let image = NSImage(contentsOf: imageURL) else { return false }
         if NSWorkspace.shared.setIcon(image, forFile: path, options: []) { return true }
@@ -73,6 +78,11 @@ public enum IconApplier {
     /// Sealed-system apps are excluded: their cache overrides need an admin install
     /// of units, which the background helper must not attempt silently.
     public static func reapplyStoredIcons(store: IconStore, apps: [AppRecord], privilegedToolPath: String? = nil) -> Int {
+        var state = ReapplyState()
+        return reapplyStoredIcons(store: store, apps: apps, privilegedToolPath: privilegedToolPath, state: &state)
+    }
+
+    public static func reapplyStoredIcons(store: IconStore, apps: [AppRecord], privilegedToolPath: String? = nil, state: inout ReapplyState) -> Int {
         var changed = 0
         let byBundleId = Dictionary(apps.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         for bundleId in store.storedBundleIdentifiers() {
@@ -80,14 +90,25 @@ public enum IconApplier {
             let stored = store.storedURL(for: bundleId)
             let bundleIcon = (app.path as NSString).appendingPathComponent("Icon\r")
             let hasCustomIconFile = FileManager.default.fileExists(atPath: bundleIcon)
-            if !isSealedSystemApp(app.path),
-               (!hasCustomIconFile || !currentIconMatches(storedURL: stored, appPath: app.path)),
-               apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) {
-                print("Setting custom icon for \(app.name)")
-                changed += 1
-            }
+            guard !isSealedSystemApp(app.path),
+                  !hasCustomIconFile || !currentIconMatches(storedURL: stored, appPath: app.path) else { continue }
+            let signature = bundleSignature(app.path)
+            if hasCustomIconFile, let signature, state.appliedSignatures[bundleId] == signature { continue }
+            guard apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) else { continue }
+            print("Setting custom icon for \(app.name)")
+            changed += 1
+            state.appliedSignatures[bundleId] = bundleSignature(app.path)
         }
         return changed
+    }
+
+    private static func bundleSignature(_ path: String) -> String? {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let date = attrs[.modificationDate] as? Date else { return nil }
+        let plist = (path as NSString).appendingPathComponent("Contents/Info.plist")
+        let plistDate = (try? fm.attributesOfItem(atPath: plist)[.modificationDate] as? Date) ?? .distantPast
+        return "\(date.timeIntervalSince1970)|\(plistDate.timeIntervalSince1970)"
     }
 
     private static func imagesEqual(_ a: NSImage, _ b: NSImage) -> Bool {
