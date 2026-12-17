@@ -78,8 +78,10 @@ public enum IconApplier {
         for bundleId in store.storedBundleIdentifiers() {
             guard let app = byBundleId[bundleId] else { continue }
             let stored = store.storedURL(for: bundleId)
+            let bundleIcon = (app.path as NSString).appendingPathComponent("Icon\r")
+            let hasCustomIconFile = FileManager.default.fileExists(atPath: bundleIcon)
             if !isSealedSystemApp(app.path),
-               !currentIconMatches(storedURL: stored, appPath: app.path),
+               (!hasCustomIconFile || !currentIconMatches(storedURL: stored, appPath: app.path)),
                apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) {
                 print("Setting custom icon for \(app.name)")
                 changed += 1

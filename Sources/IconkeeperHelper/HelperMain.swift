@@ -15,6 +15,7 @@ struct HelperMain {
 final class HelperDelegate: NSObject, NSApplicationDelegate {
     private let scanner = ApplicationsScanner()
     private let store = IconStore()
+    private var reconcileTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Sealed system apps (Safari, Finder) are excluded here: reapplying them
@@ -26,9 +27,18 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             _ = IconApplier.reapplyStoredIcons(store: store, apps: apps)
         }
         scanner.start()
+        // Spotlight can miss an in-place bundle replacement; poll as a fallback.
+        reconcileTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self else { return }
+                scanner.requestRefresh()
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        reconcileTask?.cancel()
         scanner.stop()
     }
 }

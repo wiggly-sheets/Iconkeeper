@@ -7,6 +7,8 @@ import Foundation
 public final class ApplicationsScanner {
     public private(set) var apps: [AppRecord] = []
     public private(set) var isLoading = true
+    /// Called after every refresh, even when the app list itself is unchanged:
+    /// in-place app updates replace bundle contents at the same path.
     @ObservationIgnored public var onUpdate: (([AppRecord]) -> Void)?
     @ObservationIgnored public var extraDirectories: [String] = []
 
@@ -162,10 +164,8 @@ public final class ApplicationsScanner {
             }
         }
         let records = byResolved.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let changed = records != apps
         isLoading = false
-        guard changed else { return }
-        apps = records
+        if records != apps { apps = records }
         onUpdate?(records)
     }
 }

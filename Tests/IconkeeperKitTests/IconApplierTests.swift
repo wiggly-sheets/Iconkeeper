@@ -71,6 +71,11 @@ struct IconApplierTests {
         #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record]) == 1)
         #expect(IconApplier.currentIconMatches(storedURL: png, appPath: app.path))
         #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record]) == 0)
+
+        // A replaced bundle loses its Icon file even if the icon cache still matches.
+        try FileManager.default.removeItem(at: app.appendingPathComponent("Icon\r"))
+        #expect(IconApplier.reapplyStoredIcons(store: store, apps: [record]) == 1)
+        #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent("Icon\r").path))
     }
 
     @Test @MainActor func sealedSystemAppDetection() {
