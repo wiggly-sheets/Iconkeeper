@@ -21,6 +21,9 @@ final class AppModel {
     private(set) var helperStatus: SMAppService.Status = .notFound
     var showHelperPrompt = false
     private(set) var privilegedReady = false
+    private(set) var privilegedInstalled = false
+    /// Bumped after icon store changes so SwiftUI re-reads stored icon files.
+    private(set) var iconRevision = 0
 
     init() {
         refreshHelperStatus()
@@ -50,6 +53,7 @@ final class AppModel {
     func requestBrowse() { browseRequest += 1 }
 
     func refreshPrivileged() {
+        privilegedInstalled = PrivilegedHelperInstaller.isInstalled
         guard let tool = privilegedToolPath,
               let helper = Bundle.main.path(forResource: "iconkeeper-helper", ofType: "sh") else {
             privilegedReady = false
@@ -126,6 +130,7 @@ final class AppModel {
                 ? "Could not override \(app.name) through the macOS IconServices cache."
                 : "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
         }
+        iconRevision += 1
         refreshMenuState()
     }
 
@@ -138,6 +143,7 @@ final class AppModel {
             _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
             errorMessage = "Could not restore the original icon for \(app.name)."
         }
+        iconRevision += 1
         refreshMenuState()
     }
 
@@ -283,6 +289,7 @@ final class AppModel {
             }
         }
         scanner.requestRefresh()
+        iconRevision += 1
         refreshMenuState()
         if failures > 0 || !missing.isEmpty {
             var text = "Profile \(name) applied with \(failures) failure(s)."

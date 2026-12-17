@@ -54,10 +54,10 @@ struct SettingsView: View {
             Section("Privileged Helper") {
                 Text("One-time install lets Iconkeeper change icons on admin-owned apps (App Store and root-owned apps in /Applications) without a password prompt every time. Installs a root-owned helper in /usr/local/lib/iconkeeper plus a sudoers rule scoped to that helper script only.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text(model.privilegedReady ? "Privileged helper: installed and verified." : "Privileged helper: not installed. Root-owned apps fall back to a password prompt per change.")
+                Text(model.privilegedReady ? "Privileged helper: installed and verified." : model.privilegedInstalled ? "Privileged helper: outdated. Update it to stop password prompts for system changes." : "Privileged helper: not installed. Root-owned apps fall back to a password prompt per change.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Button("Install Privileged Helper…") { model.installPrivilegedHelper() }
+                    Button(model.privilegedInstalled ? "Update Privileged Helper…" : "Install Privileged Helper…") { model.installPrivilegedHelper() }
                         .disabled(model.privilegedReady)
                     if model.privilegedReady {
                         Button("Remove Privileged Helper…", role: .destructive) { model.removePrivilegedHelper() }

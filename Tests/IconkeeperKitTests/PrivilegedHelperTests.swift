@@ -41,6 +41,14 @@ struct PrivilegedHelperTests {
         #expect(!PrivilegedHelperPolicy.isValidUsername(""))
     }
 
+    @Test("pam_tid detection ignores comments")
+    func pamTouchIDDetection() {
+        #expect(PrivilegedHelperPolicy.pamEnablesTouchID(["auth sufficient pam_tid.so"]))
+        #expect(!PrivilegedHelperPolicy.pamEnablesTouchID(["# auth sufficient pam_tid.so"]))
+        #expect(PrivilegedHelperPolicy.pamEnablesTouchID(["# comment\nauth optional /x/pam_tid.so"]))
+        #expect(!PrivilegedHelperPolicy.pamEnablesTouchID(["auth include sudo_local"]))
+    }
+
     @Test("sha256 hash match and mismatch")
     @MainActor
     func hashMatch() throws {

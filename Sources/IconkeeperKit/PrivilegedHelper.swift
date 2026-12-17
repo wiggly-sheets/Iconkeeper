@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 
 /// Pure validation policy mirrored by tools/iconkeeper-helper.sh.
 public enum PrivilegedHelperPolicy {
@@ -32,6 +33,17 @@ public enum PrivilegedHelperPolicy {
         guard let first = name.first, first.isLetter || first == "_" else { return false }
         return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
     }
+
+    public static func pamEnablesTouchID(_ contents: [String]) -> Bool {
+        for text in contents {
+            for line in text.split(separator: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#") { continue }
+                if trimmed.contains("pam_tid.so") { return true }
+            }
+        }
+        return false
+    }
 }
 
 @MainActor
@@ -57,19 +69,14 @@ public enum PrivilegedHelperInstaller {
             && hashesMatch(bundledHelper, URL(fileURLWithPath: installedHelperPath))
     }
 
-    /// Removes the installed helper, sudoers rule, and install directory (one admin prompt).
+    public static var isInstalled: Bool {
+        FileManager.default.fileExists(atPath: installedHelperPath)
+    }
+
+    /// Removes the installed helper, sudoers rule, and install directory (Touch ID or one admin prompt).
     public static func remove() -> Bool {
         let command = "rm -f /etc/sudoers.d/iconkeeper && rm -rf \(installDir)"
-        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
-        let script = "do shell script " + quoted + " with administrator privileges"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return false }
-        process.waitUntilExit()
-        return process.terminationStatus == 0 && !FileManager.default.fileExists(atPath: installDir)
+        return PrivilegedCommandRunner.run(command) && !FileManager.default.fileExists(atPath: installDir)
     }
 
     /// One admin prompt installs root-owned tool + helper and a scoped
@@ -91,8 +98,40 @@ public enum PrivilegedHelperInstaller {
             "rm -f \"$tmp\"",
         ]
         let command = steps.joined(separator: " && ")
-        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
-        let script = "do shell script " + quoted + " with administrator privileges"
+        guard PrivilegedCommandRunner.run(command) else { return false }
+        return isVerified(bundledTool: URL(fileURLWithPath: bundledTool), bundledHelper: URL(fileURLWithPath: bundledHelper))
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// Runs a shell command as root. Prefers sudo's Touch ID PAM prompt when the
+/// user has pam_tid configured, otherwise falls back to AppleScript's admin prompt.
+@MainActor
+public enum PrivilegedCommandRunner {
+    public static func run(_ command: String) -> Bool {
+        guard let direct = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
+        if canUseTouchID {
+            let sudoCommand = "sudo /bin/bash -c " + shellQuote(command)
+            if let quoted = PrivilegedHelperPolicy.appleScriptQuoted(sudoCommand),
+               runAppleScript("do shell script " + quoted) {
+                return true
+            }
+        }
+        return runAppleScript("do shell script " + direct + " with administrator privileges")
+    }
+
+    public static var canUseTouchID: Bool {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return false }
+        let files = ["/etc/pam.d/sudo_local", "/etc/pam.d/sudo"]
+        let contents = files.compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+        return PrivilegedHelperPolicy.pamEnablesTouchID(contents)
+    }
+
+    private static func runAppleScript(_ script: String) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = ["-e", script]
@@ -100,8 +139,7 @@ public enum PrivilegedHelperInstaller {
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return false }
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return false }
-        return isVerified(bundledTool: URL(fileURLWithPath: bundledTool), bundledHelper: URL(fileURLWithPath: bundledHelper))
+        return process.terminationStatus == 0
     }
 
     private static func shellQuote(_ value: String) -> String {

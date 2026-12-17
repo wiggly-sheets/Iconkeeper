@@ -55,20 +55,7 @@ public enum IconApplier {
 
     private static func runPrivileged(args: [String], toolPath: String) -> Bool {
         let command = ([toolPath] + args).map(shellQuote).joined(separator: " ")
-        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
-        let script = "do shell script " + quoted + " with administrator privileges"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            return false
-        }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+        return PrivilegedCommandRunner.run(command)
     }
 
     private static func shellQuote(_ value: String) -> String {

@@ -133,7 +133,7 @@ struct ContentView: View {
         return VStack(spacing: 8) {
             List(model.filteredApps, selection: $model.selectionPath) { app in
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                Image(nsImage: appIconImage(for: app))
                     .resizable().scaledToFit().frame(width: 24, height: 24)
                 Text(app.name).lineLimit(1)
                 Spacer()
@@ -224,7 +224,7 @@ struct ContentView: View {
                     previewBox(app: app)
                     VStack(spacing: 28) {
                         ForEach([180, 92, 24, 16], id: \.self) { size in
-                            iconView(path: app.path, size: CGFloat(size))
+                            iconView(app: app, size: CGFloat(size))
                         }
                     }
                 }
@@ -279,7 +279,7 @@ struct ContentView: View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(Color.secondary.opacity(0.4))
-            iconView(path: app.path, size: 320)
+            iconView(app: app, size: 320)
         }
         .frame(width: 400, height: 400)
         .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
@@ -291,9 +291,21 @@ struct ContentView: View {
         }
     }
 
-    private func iconView(path: String, size: CGFloat) -> some View {
-        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+    private func iconView(app: AppRecord, size: CGFloat) -> some View {
+        Image(nsImage: appIconImage(for: app))
             .resizable().scaledToFit().frame(width: size, height: size)
+    }
+
+    /// NSWorkspace ignores IconServices overrides for sealed system apps, so
+    /// show the stored icon file directly for those apps.
+    private func appIconImage(for app: AppRecord) -> NSImage {
+        _ = model.iconRevision
+        if IconApplier.isSealedSystemApp(app.path),
+           model.store.hasCustomIcon(for: app.bundleIdentifier),
+           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier)) {
+            return image
+        }
+        return NSWorkspace.shared.icon(forFile: app.path)
     }
 
     private func chooseIcon(for app: AppRecord) {

@@ -280,20 +280,11 @@ public enum IconServicesOverride {
     // MARK: - Privileged install and refresh
 
     static func installUnits(_ dir: URL, privilegedToolPath: String?) -> Bool {
-        let helper = "/usr/local/lib/iconkeeper/iconkeeper-helper.sh"
+        let helper = PrivilegedHelperInstaller.installedHelperPath
         if FileManager.default.isExecutableFile(atPath: helper), runSudo([helper, "install-units", dir.path]) { return true }
         guard let privilegedToolPath else { return false }
         let command = [privilegedToolPath, "install-units", dir.path].map(shellQuote).joined(separator: " ")
-        guard let quoted = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }
-        let script = "do shell script " + quoted + " with administrator privileges"
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        p.arguments = ["-e", script]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return false }
-        p.waitUntilExit()
-        return p.terminationStatus == 0
+        return PrivilegedCommandRunner.run(command)
     }
 
     static func runSudo(_ args: [String]) -> Bool {
