@@ -8,6 +8,7 @@ public final class ApplicationsScanner {
     public private(set) var apps: [AppRecord] = []
     public private(set) var isLoading = true
     @ObservationIgnored public var onUpdate: (([AppRecord]) -> Void)?
+    @ObservationIgnored public var extraDirectories: [String] = []
 
     @ObservationIgnored private let query = NSMetadataQuery()
     @ObservationIgnored private var tokens: [NSObjectProtocol] = []
@@ -72,6 +73,14 @@ public final class ApplicationsScanner {
         start()
     }
 
+    public static let extraFoldersDefaultsKey = "extraAppFolders"
+
+    /// User app folders scanned directly too, so the list works when Spotlight indexing is off.
+    static let userFilesystemDirectories = [
+        "/Applications",
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
+    ]
+
     /// System app locations Spotlight does not index.
     static let filesystemDirectories = [
         "/System/Applications",
@@ -130,12 +139,16 @@ public final class ApplicationsScanner {
                 ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
             byPath[path] = AppRecord(name: name, bundleIdentifier: bundleId, path: path)
         }
+        var direct = (Self.userFilesystemDirectories + extraDirectories).flatMap { directory in
+            Self.scan(directory: directory, includeAgents: false)
+        }
         if filesystemCache == nil {
             filesystemCache = Self.filesystemDirectories.flatMap { directory in
                 Self.scan(directory: directory, includeAgents: false, requireIcon: directory.hasSuffix("CoreServices"))
             }
         }
-        for record in filesystemCache ?? [] where byPath[record.path] == nil {
+        direct += filesystemCache ?? []
+        for record in direct where byPath[record.path] == nil {
             byPath[record.path] = record
         }
         // Symlink aliases (e.g. /Applications/Safari.app) point at the same bundle: keep shorter path.

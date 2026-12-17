@@ -64,6 +64,23 @@ struct SettingsView: View {
                     }
                 }
             }
+            Section("App Folders") {
+                Text("Folders scanned for .app bundles directly inside them. /Applications and ~/Applications are always included.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(model.extraFolders, id: \.self) { folder in
+                    HStack {
+                        Text(folder)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(folder)
+                        Spacer()
+                        Button("Remove", role: .destructive) {
+                            model.removeExtraFolder(folder)
+                        }
+                    }
+                }
+                Button("Add Folder…") { chooseFolder() }
+            }
         }
         .formStyle(.grouped)
         .contentMargins(.top, 8, for: .scrollContent)
@@ -87,6 +104,17 @@ struct SettingsView: View {
         case .notRegistered: "Login helper: not installed."
         case .notFound: "Login helper: not installed."
         @unknown default: "Login helper status unknown."
+        }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        if panel.runModal() == .OK {
+            model.addExtraFolders(panel.urls.map(\.path))
         }
     }
 

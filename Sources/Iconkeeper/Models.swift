@@ -19,6 +19,7 @@ final class AppModel {
     var chooseRequest = 0
     var browseRequest = 0
     private(set) var helperStatus: SMAppService.Status = .notFound
+    private(set) var extraFolders: [String] = []
     var showHelperPrompt = false
     private(set) var privilegedReady = false
     private(set) var privilegedInstalled = false
@@ -26,6 +27,8 @@ final class AppModel {
     private(set) var iconRevision = 0
 
     init() {
+        extraFolders = UserDefaults.standard.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
+        scanner.extraDirectories = extraFolders
         refreshHelperStatus()
         refreshPrivileged()
         refreshProfiles()
@@ -47,6 +50,30 @@ final class AppModel {
 
     func startIfNeeded() {
         scanner.start()
+    }
+
+    func addExtraFolders(_ paths: [String]) {
+        var updated = extraFolders
+        for path in paths {
+            let folder = URL(fileURLWithPath: path).standardizedFileURL.path
+            if !updated.contains(folder) { updated.append(folder) }
+        }
+        guard updated != extraFolders else { return }
+        extraFolders = updated
+        saveExtraFolders()
+    }
+
+    func removeExtraFolder(_ folder: String) {
+        let updated = extraFolders.filter { $0 != folder }
+        guard updated != extraFolders else { return }
+        extraFolders = updated
+        saveExtraFolders()
+    }
+
+    private func saveExtraFolders() {
+        UserDefaults.standard.set(extraFolders, forKey: ApplicationsScanner.extraFoldersDefaultsKey)
+        scanner.extraDirectories = extraFolders
+        scanner.requestRefresh()
     }
 
     func requestChoose() { chooseRequest += 1 }
