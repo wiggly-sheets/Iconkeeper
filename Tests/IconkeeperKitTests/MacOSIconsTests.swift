@@ -73,4 +73,59 @@ struct ApplicationsScannerScanTests {
         let withAgents = ApplicationsScanner.scan(directory: directory.path, includeAgents: true)
         #expect(withAgents.count == 2)
     }
+
+    @Test
+    @MainActor
+    func refreshCallbackFiresWhenListUnchanged() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("iconkeeper-scan-refresh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scanner = ApplicationsScanner()
+        scanner.extraDirectories = [directory.path]
+        var callbacks = 0
+        scanner.onUpdate = { _ in callbacks += 1 }
+        scanner.start()
+        defer { scanner.stop() }
+        let initial = callbacks
+        #expect(initial >= 1)
+        scanner.requestRefresh()
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(callbacks > initial)
+    }
+
+    @Test
+    @MainActor
+    func extraFoldersNotificationCarriesFolders() async {
+        let (stream, continuation) = AsyncStream<[String]>.makeStream()
+        let token = DistributedNotificationCenter.default().addObserver(
+            forName: ApplicationsScanner.extraFoldersChangedNotification, object: nil, queue: .main
+        ) { notification in
+            let folders = notification.userInfo?[ApplicationsScanner.extraFoldersUserInfoKey] as? [String] ?? []
+            continuation.yield(folders)
+        }
+        defer {
+            DistributedNotificationCenter.default().removeObserver(token)
+            continuation.finish()
+        }
+        let folders = ["/tmp/IconkeeperFolderA", "/tmp/IconkeeperFolderB"]
+        DistributedNotificationCenter.default().postNotificationName(
+            ApplicationsScanner.extraFoldersChangedNotification, object: nil,
+            userInfo: [ApplicationsScanner.extraFoldersUserInfoKey: folders], deliverImmediately: true
+        )
+        let received = await withTaskGroup(of: [String]?.self) { group in
+            group.addTask {
+                for await folders in stream { return folders }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        #expect(received == folders)
+    }
 }
