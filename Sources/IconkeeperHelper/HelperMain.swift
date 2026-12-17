@@ -16,6 +16,28 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private let scanner = ApplicationsScanner()
     private let store = IconStore()
     private var watcher: AppDirectoryWatcher?
+    private var extraFoldersObserver: NSObjectProtocol?
+
+    private func startWatcher() {
+        watcher?.stop()
+        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        let paths = ["/Applications", homeApps, "/Volumes"] + scanner.extraDirectories
+        let watcher = AppDirectoryWatcher(paths: paths) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scanner.requestRefresh()
+            }
+        }
+        watcher.start()
+        self.watcher = watcher
+    }
+
+    private func reloadExtraFolders() {
+        let sharedDefaults = UserDefaults(suiteName: "com.zeb.iconkeeper")
+        let folders = sharedDefaults?.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
+        scanner.extraDirectories = folders
+        startWatcher()
+        scanner.requestRefresh()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Sealed system apps (Safari, Finder) are excluded here: reapplying them
@@ -28,18 +50,18 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         }
         scanner.start()
         // Spotlight can miss an in-place bundle replacement; watch the folders too.
-        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
-        let paths = ["/Applications", homeApps, "/Volumes"] + scanner.extraDirectories
-        let watcher = AppDirectoryWatcher(paths: paths) { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.scanner.requestRefresh()
-            }
+        startWatcher()
+        extraFoldersObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ApplicationsScanner.extraFoldersChangedNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.reloadExtraFolders() }
         }
-        watcher.start()
-        self.watcher = watcher
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let extraFoldersObserver {
+            DistributedNotificationCenter.default().removeObserver(extraFoldersObserver)
+        }
         watcher?.stop()
         scanner.stop()
     }

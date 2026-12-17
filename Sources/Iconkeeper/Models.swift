@@ -72,6 +72,9 @@ final class AppModel {
 
     private func saveExtraFolders() {
         UserDefaults.standard.set(extraFolders, forKey: ApplicationsScanner.extraFoldersDefaultsKey)
+        DistributedNotificationCenter.default().postNotificationName(
+            ApplicationsScanner.extraFoldersChangedNotification, object: nil, userInfo: nil, deliverImmediately: true
+        )
         scanner.extraDirectories = extraFolders
         scanner.requestRefresh()
     }
