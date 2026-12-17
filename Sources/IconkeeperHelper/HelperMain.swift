@@ -15,7 +15,7 @@ struct HelperMain {
 final class HelperDelegate: NSObject, NSApplicationDelegate {
     private let scanner = ApplicationsScanner()
     private let store = IconStore()
-    private var reconcileTask: Task<Void, Never>?
+    private var watcher: AppDirectoryWatcher?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Sealed system apps (Safari, Finder) are excluded here: reapplying them
@@ -27,18 +27,20 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             _ = IconApplier.reapplyStoredIcons(store: store, apps: apps)
         }
         scanner.start()
-        // Spotlight can miss an in-place bundle replacement; poll as a fallback.
-        reconcileTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled, let self else { return }
-                scanner.requestRefresh()
+        // Spotlight can miss an in-place bundle replacement; watch the folders too.
+        let homeApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        let paths = ["/Applications", homeApps, "/Volumes"] + scanner.extraDirectories
+        let watcher = AppDirectoryWatcher(paths: paths) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scanner.requestRefresh()
             }
         }
+        watcher.start()
+        self.watcher = watcher
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        reconcileTask?.cancel()
+        watcher?.stop()
         scanner.stop()
     }
 }
