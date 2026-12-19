@@ -49,11 +49,9 @@ public struct IconProfileStore: Sendable {
         let staging = directory.appending(path: name + ".staging-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
-            if FileManager.default.fileExists(atPath: store.directory.path) {
-                let files = try FileManager.default.contentsOfDirectory(at: store.directory, includingPropertiesForKeys: nil)
-                for file in files {
-                    try FileManager.default.copyItem(at: file, to: staging.appending(path: file.lastPathComponent))
-                }
+            for bundleId in store.storedBundleIdentifiers() {
+                let source = store.storedURL(for: bundleId)
+                try FileManager.default.copyItem(at: source, to: staging.appending(path: bundleId))
             }
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)

@@ -32,6 +32,13 @@ final class AppModel {
         refreshHelperStatus()
         refreshPrivileged()
         refreshProfiles()
+        scanner.onUpdate = { [weak self] apps in
+            guard let self else { return }
+            if self.store.renameStoredIcons(for: apps) {
+                self.iconRevision += 1
+                self.refreshMenuState()
+            }
+        }
         if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
             showHelperPrompt = true
         }
@@ -192,7 +199,7 @@ final class AppModel {
                     try? FileManager.default.removeItem(at: temp)
                 }
                 guard applied else { return false }
-                return (try? store.storeIcon(data: storedData, for: app.bundleIdentifier)) != nil
+                return (try? store.storeIcon(data: storedData, for: app.bundleIdentifier, displayName: app.name, fileExtension: sourceURL?.pathExtension)) != nil
             }
             guard IconServicesOverride.restore(bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath) else { return false }
             do { try store.clearIcon(for: app.bundleIdentifier) } catch { return false }
@@ -214,7 +221,7 @@ final class AppModel {
         guard liveOK else { return false }
         do {
             if let storedData {
-                try store.storeIcon(data: storedData, for: app.bundleIdentifier)
+                try store.storeIcon(data: storedData, for: app.bundleIdentifier, displayName: app.name, fileExtension: sourceURL?.pathExtension)
             } else {
                 try store.clearIcon(for: app.bundleIdentifier)
             }

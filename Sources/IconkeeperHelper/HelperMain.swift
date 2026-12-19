@@ -75,6 +75,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         scanner.extraDirectories = sharedDefaults?.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
         scanner.onUpdate = { [weak self, store] apps in
             guard let self else { return }
+            _ = store.renameStoredIcons(for: apps)
             _ = IconApplier.reapplyStoredIcons(store: store, apps: apps, state: &self.reapplyState)
         }
         // Start watching before the initial scan so updates during startup are caught.
