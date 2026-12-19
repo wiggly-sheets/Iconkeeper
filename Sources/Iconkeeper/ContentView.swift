@@ -11,6 +11,8 @@ struct ContentView: View {
     @State private var applyProfileName: String?
     @State private var deleteProfileName: String?
     @State private var overwriteProfileName: String?
+    @State private var overwriteImportURL: URL?
+    @State private var overwriteImportName: String?
     @State private var newProfileName = ""
     @FocusState private var newProfileFocused
     @SceneStorage("selectionPath") private var savedSelection: String?
@@ -84,6 +86,21 @@ struct ContentView: View {
         } message: {
             Text("A profile named \(overwriteProfileName ?? "") already exists. Replace its saved icons?")
         }
+        .confirmationDialog(
+            "Replace Existing Profile?",
+            isPresented: Binding(get: { overwriteImportName != nil }, set: { if !$0 { overwriteImportName = nil; overwriteImportURL = nil } })
+        ) {
+            Button("Replace Profile", role: .destructive) {
+                if let url = overwriteImportURL {
+                    model.importProfile(from: url, replacingExisting: true)
+                }
+                overwriteImportName = nil
+                overwriteImportURL = nil
+            }
+            Button("Cancel", role: .cancel) { overwriteImportName = nil; overwriteImportURL = nil }
+        } message: {
+            Text("A profile named \(overwriteImportName ?? "") already exists. Replace its saved icons with the imported backup?")
+        }
     }
 
     private var saveProfileSheet: some View {
@@ -155,6 +172,7 @@ struct ContentView: View {
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search apps")
         Menu {
             Button("Save Current as Profile…") { showSaveProfile = true }
+            Button("Import Profile…") { chooseProfileToImport() }
             if model.profiles.isEmpty {
                 Button("No profiles saved") {}.disabled(true)
             } else {
@@ -162,6 +180,7 @@ struct ContentView: View {
                 ForEach(model.profiles, id: \.self) { name in
                     Menu(name) {
                         Button("Apply Profile") { applyProfileName = name }
+                        Button("Export Profile…") { exportProfile(name) }
                         Button("Delete Profile", role: .destructive) { deleteProfileName = name }
                     }
                 }
@@ -306,6 +325,34 @@ struct ContentView: View {
             return image
         }
         return NSWorkspace.shared.icon(forFile: app.path)
+    }
+
+    private func exportProfile(_ name: String) {
+        let panel = NSSavePanel()
+        panel.title = "Export Profile \(name)"
+        panel.nameFieldStringValue = "\(name).zip"
+        panel.allowedContentTypes = [.zip]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            model.exportProfile(name: name, to: url)
+        }
+    }
+
+    private func chooseProfileToImport() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Profile"
+        panel.allowedContentTypes = [.zip]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        guard panel.runModal() == .OK, let url = panel.url,
+              let name = model.profileNameForImport(from: url) else { return }
+        if model.profiles.contains(name) {
+            overwriteImportName = name
+            overwriteImportURL = url
+        } else {
+            model.importProfile(from: url)
+        }
     }
 
     private func chooseIcon(for app: AppRecord) {

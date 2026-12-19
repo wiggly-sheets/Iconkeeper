@@ -67,6 +67,36 @@ struct IconProfileStoreTests {
         #expect(try profiles.listProfiles().isEmpty)
     }
 
+    @Test func exportImportProfileRoundTrip() throws {
+        let (root, store, profiles) = tempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pngBytes = Data(repeating: 0x41, count: 4096) + Data([0, 1, 2, 255])
+        let icnsBytes = Data("icns".utf8) + Data(repeating: 7, count: 1024)
+        try store.storeIcon(data: pngBytes, for: "com.example.one", displayName: "One", fileExtension: "png")
+        try store.storeIcon(data: icnsBytes, for: "com.example.two", displayName: "Two", fileExtension: "icns")
+        try profiles.saveProfile(name: "Ocean", from: store)
+
+        let archive = root.appending(path: "Ocean.zip")
+        try ProfileArchive.exportProfile(name: "Ocean", from: profiles, to: archive)
+        #expect(FileManager.default.fileExists(atPath: archive.path))
+        #expect(try ProfileArchive.profileName(in: archive) == "Ocean")
+
+        let otherRoot = FileManager.default.temporaryDirectory.appending(path: "iconkeeper-profile-import-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: otherRoot) }
+        let otherProfiles = IconProfileStore(root: otherRoot)
+        #expect(try ProfileArchive.importProfile(from: archive, into: otherProfiles) == "Ocean")
+        #expect(try otherProfiles.listProfiles() == ["Ocean"])
+        let entries = otherProfiles.profileIcons(name: "Ocean")
+        #expect(entries.map(\.bundleIdentifier) == ["com.example.one", "com.example.two"])
+        #expect(try Data(contentsOf: entries[0].url) == pngBytes)
+        #expect(try Data(contentsOf: entries[1].url) == icnsBytes)
+
+        #expect(throws: ProfileArchiveError.self) {
+            try ProfileArchive.importProfile(from: archive, into: otherProfiles)
+        }
+        #expect(try ProfileArchive.importProfile(from: archive, into: otherProfiles, replacingExisting: true) == "Ocean")
+    }
+
     @Test func sanitizedNames() {
         #expect(IconProfileStore.sanitizedName("Ocean Dark") == "Ocean Dark")
         #expect(IconProfileStore.sanitizedName("  Ocean  ") == "Ocean")

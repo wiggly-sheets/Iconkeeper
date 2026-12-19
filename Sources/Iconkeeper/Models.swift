@@ -272,6 +272,32 @@ final class AppModel {
         }
     }
 
+    func exportProfile(name: String, to url: URL) {
+        do {
+            try ProfileArchive.exportProfile(name: name, from: profileStore, to: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func profileNameForImport(from url: URL) -> String? {
+        do {
+            return try ProfileArchive.profileName(in: url)
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func importProfile(from url: URL, replacingExisting: Bool = false) {
+        do {
+            _ = try ProfileArchive.importProfile(from: url, into: profileStore, replacingExisting: replacingExisting)
+            refreshProfiles()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func deleteProfile(name: String) {
         do {
             try profileStore.deleteProfile(name: name)
