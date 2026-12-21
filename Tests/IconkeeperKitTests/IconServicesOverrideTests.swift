@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import IconkeeperKit
@@ -51,5 +52,83 @@ struct IconServicesOverrideTests {
         index.setActive(offset: off, 0)
         #expect(index.records()[1].active == 0)
         _ = digestB
+    }
+
+    @Test func appearanceDescriptorParsing() {
+        let lines = [
+            "658a1966-93e7-3384-b205-9c02fc2329d4\t2\t0\t0",
+            "913D0498-D631-39DE-9FE1-33A0FE95462A\t2\t1\t0",
+            "bad line",
+            "913D0498-D631-39DE-9FE1-33A0FE95462A\t2\t1\t0",
+        ].joined(separator: "\n")
+        let parsed = IconServicesOverride.parseAppearanceDescriptorLines(lines)
+        #expect(parsed.count == 2)
+        #expect(parsed[0].digest == "658A1966-93E7-3384-B205-9C02FC2329D4")
+        #expect(parsed[0].scale == 2)
+        #expect(parsed[0].kind == 0)
+        #expect(parsed[1].kind == 1)
+    }
+
+    @Test @MainActor func appearanceDescriptorsAvailable() {
+        let parsed = IconServicesOverride.appearanceDescriptors()
+        #expect(parsed.count > 4)
+        #expect(Set(parsed.map(\.digest)).count == parsed.count)
+        #expect(parsed.contains { $0.digest == "658A1966-93E7-3384-B205-9C02FC2329D4" && $0.scale == 2 && $0.kind == 0 })
+        #expect(parsed.contains { $0.kind == 3 })
+    }
+
+    @Test func appendIntoBucketStartingAtOffsetZero() {
+        let digestA = "7580EAE9-EB17-0885-19CF-CFC57E38D0AB"
+        let desc = "658A1966-93E7-3384-B205-9C02FC2329D4"
+        let unit = "FCB4127D-B9BD-3E95-9CF9-806E00816F0E"
+        let buckets = 4, rs = 172
+        var bytes = [UInt8](repeating: 0, count: 20 + buckets * 8 + rs)
+        func putU32(_ off: Int, _ v: UInt32) {
+            let p = withUnsafeBytes(of: v.littleEndian) { Array($0) }
+            for i in 0..<4 { bytes[off + i] = p[i] }
+        }
+        putU32(0, 11); putU32(4, 1); putU32(8, 1); putU32(12, UInt32(buckets)); putU32(16, UInt32(rs))
+        let base = 20 + buckets * 8
+        putU32(base + 0x00, 0); putU32(base + 0x04, UInt32(rs))
+        let aBytes = IconServicesOverride.uuidBytes(digestA)!
+        for i in 0..<16 { bytes[base + 0x08 + i] = aBytes[i]; bytes[base + 0x24 + i] = aBytes[i] }
+        putU32(base + 0x20, 1)
+        let dBytes = IconServicesOverride.uuidBytes(desc)!
+        for i in 0..<16 { bytes[base + 0x50 + i] = dBytes[i] }
+        let uBytes = IconServicesOverride.uuidBytes(unit)!
+        for i in 0..<16 { bytes[base + 0x60 + i] = uBytes[i] }
+        var index = IconServicesIndex(data: Data(bytes))
+        let bucket = index.bucketIndex(aBytes)
+        let head = 20 + bucket * 8
+        putU32(head, 0); putU32(head + 4, UInt32(rs))
+        index.bytes = bytes
+        let template = index.records()[0].raw
+        let off = index.appendRecord(templateRaw: template, iconDigest: aBytes, unit: uBytes)
+        #expect(off == UInt32(rs))
+        let records = index.records()
+        #expect(records.count == 2)
+        #expect(records[0].raw.loadU32(0x18) == off)
+        #expect(index.count == 2)
+    }
+
+    @Test @MainActor func tintedVariantPreservesTransparency() throws {
+        let w = 4
+        let ctx = try #require(CGContext(data: nil, width: w, height: w, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: w))
+        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 1, y: 1, width: 2, height: 2))
+        let source = try #require(ctx.makeImage())
+        let tinted = try #require(IconServicesOverride.renderedVariant(source, variant: .init(kind: 3, tintName: 6)))
+        var pixels = [UInt8](repeating: 0, count: w * w * 4)
+        let out = try #require(CGContext(data: &pixels, width: w, height: w, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        out.draw(tinted, in: CGRect(x: 0, y: 0, width: w, height: w))
+        #expect(pixels[3] == 0)
+        let center = (w + 1) * 4
+        #expect(pixels[center + 3] > 200)
+        #expect(pixels[center + 2] > pixels[center])
     }
 }

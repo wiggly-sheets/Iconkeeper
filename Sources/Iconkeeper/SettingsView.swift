@@ -31,6 +31,17 @@ struct SettingsView: View {
                 Text("Browse credits macosicons.com and the icon creator on every icon. Free keys: 50 queries/month, non-commercial use per site guidelines. Key stored in Keychain.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Icon Appearance") {
+                Toggle("Adaptive artwork for Dark, Clear and Tinted modes (experimental)", isOn: Binding(
+                    get: { model.adaptiveIconAppearance },
+                    set: { model.adaptiveIconAppearance = $0 }
+                ))
+                Button("Reapply Custom Icons") { model.reapplySealedIcons() }
+                Text("By default custom icons stay visible but unchanged in every icon appearance mode. Adaptive artwork derives darker, translucent and tinted versions for system apps using the IconServices override.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Note: macOS Clear and Tinted icon styles restyle all app icons in the Dock, including custom icons, after the system renders them. This is a macOS limitation that Iconkeeper cannot override.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Login Helper") {
                 Text(loginHelperText)
                     .font(.caption).foregroundStyle(.secondary)

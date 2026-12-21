@@ -18,6 +18,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private var watcher: AppDirectoryWatcher?
     private var extraFoldersObserver: NSObjectProtocol?
     private var retryTask: Task<Void, Never>?
+    private var appearanceTask: Task<Void, Never>?
+    private var lastAppearanceSignature = ""
+    private var isReapplyingSealed = false
+    private var pendingSealedReapply = false
     private var reapplyState = IconApplier.ReapplyState()
 
     private func startWatcher() {
@@ -81,9 +85,56 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         // Start watching before the initial scan so updates during startup are caught.
         startWatcher()
         scanner.start()
+        startAppearanceMonitor()
+    }
+
+    private func startAppearanceMonitor() {
+        lastAppearanceSignature = IconServicesOverride.appearanceSignature()
+        appearanceTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                let signature = IconServicesOverride.appearanceSignature()
+                if signature != self.lastAppearanceSignature {
+                    self.lastAppearanceSignature = signature
+                    self.reapplySealedOverrides()
+                }
+            }
+        }
+    }
+
+    private func reapplySealedOverrides() {
+        if isReapplyingSealed {
+            pendingSealedReapply = true
+            return
+        }
+        isReapplyingSealed = true
+        defer {
+            isReapplyingSealed = false
+            if pendingSealedReapply {
+                pendingSealedReapply = false
+                reapplySealedOverrides()
+            }
+        }
+        let targets = scanner.apps.filter {
+            IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier)
+        }
+        guard !targets.isEmpty else { return }
+        let adaptive = UserDefaults(suiteName: "com.zeb.iconkeeper")?
+            .bool(forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey) ?? false
+        IconServicesOverride.suspendIconServicesAgent()
+        defer { IconServicesOverride.resumeIconServicesAgent() }
+        for app in targets {
+            _ = IconServicesOverride.apply(
+                imageURL: store.storedURL(for: app.bundleIdentifier), toAppPath: app.path,
+                bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil,
+                adaptive: adaptive, manageAgent: false
+            )
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        appearanceTask?.cancel()
         retryTask?.cancel()
         if let extraFoldersObserver {
             DistributedNotificationCenter.default().removeObserver(extraFoldersObserver)

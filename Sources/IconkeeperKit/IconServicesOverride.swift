@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreImage
 import Darwin
 import Foundation
 import IconServicesBridge
@@ -26,12 +27,30 @@ public enum IconServicesOverride {
         var key: String { "\(iconDigest)|\(descDigest)|\(min.bitPattern)|\(w.bitPattern)|\(h.bitPattern)|\(scale)" }
     }
 
+    public static let adaptiveAppearanceDefaultsKey = "adaptiveIconAppearance"
     static let templateDescs: Set<String> = [
         "658A1966-93E7-3384-B205-9C02FC2329D4",
         "153442CF-E122-388E-8184-D109DEE67BBE",
         "D2EB4B7A-1417-3A4A-A4E0-A68C5EE018EC",
         "0E9F1465-D40D-34F0-9E65-ACE20C6F10F7",
     ]
+    static let baseDescScales: [String: UInt32] = [
+        "D2EB4B7A-1417-3A4A-A4E0-A68C5EE018EC": 1,
+        "0E9F1465-D40D-34F0-9E65-ACE20C6F10F7": 1,
+        "658A1966-93E7-3384-B205-9C02FC2329D4": 2,
+        "153442CF-E122-388E-8184-D109DEE67BBE": 2,
+    ]
+    struct AppearanceDescriptor: Sendable {
+        let digest: String
+        let scale: UInt32
+        let kind: UInt32
+        let tintName: UInt32
+    }
+    struct ImageVariant: Hashable, Sendable {
+        let kind: UInt32
+        let tintName: UInt32
+        static let base = ImageVariant(kind: 0, tintName: 0)
+    }
     nonisolated static let constantToken: [UInt8] = [UInt8](repeating: 0, count: 16) + [UInt8](repeating: 0xFF, count: 8)
         + uuidBytes("04B370B7-9573-3078-A49C-8AB0C5BEF265")!
 
@@ -39,8 +58,12 @@ public enum IconServicesOverride {
         FileManager.default.fileExists(atPath: backupURL(bundleIdentifier).path)
     }
 
-    public static func apply(imageURL: URL, toAppPath appPath: String, bundleIdentifier: String, privilegedToolPath: String?) -> Bool {
+    public static func apply(imageURL: URL, toAppPath appPath: String, bundleIdentifier: String, privilegedToolPath: String?, adaptive: Bool = false, manageAgent: Bool = true) -> Bool {
+        let lockFD = acquireLock()
+        guard lockFD >= 0 else { return false }
+        defer { releaseLock(lockFD) }
         guard let image = NSImage(contentsOf: imageURL),
+              let baseCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let indexURL = indexURL(),
               let storeDir = storeDirectory(),
               let originalData = try? Data(contentsOf: indexURL) else { return false }
@@ -48,12 +71,32 @@ public enum IconServicesOverride {
         let records = idx.records()
         let templates = collectTemplates(from: records, storeDir: storeDir)
         guard !templates.isEmpty else { return false }
+        let targets = appearanceDescriptors()
+        let targetByDigest = Dictionary(targets.map { ($0.digest, $0) }, uniquingKeysWith: { first, _ in first })
+        var geometriesByScale: [UInt32: [(String, [UInt8])]] = [:]
+        for (key, raw) in templates {
+            let scale = raw.loadU32(0x4c) ?? 0
+            geometriesByScale[scale, default: []].append((key, raw))
+        }
+        for scale in geometriesByScale.keys {
+            geometriesByScale[scale]?.sort { $0.0 < $1.0 }
+        }
 
+        var paths = [appPath]
+        var seenPaths = Set(paths)
+        var currentURL = URL(fileURLWithPath: appPath)
+        for _ in 0..<8 {
+            guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: currentURL.path) else { break }
+            let nextURL = dest.hasPrefix("/") ? URL(fileURLWithPath: dest) : currentURL.deletingLastPathComponent().appendingPathComponent(dest)
+            let nextPath = nextURL.standardizedFileURL.path
+            guard seenPaths.insert(nextPath).inserted else { break }
+            paths.append(nextPath)
+            currentURL = nextURL
+        }
         let resolved = URL(fileURLWithPath: appPath).resolvingSymlinksInPath().path
+        if seenPaths.insert(resolved).inserted { paths.append(resolved) }
         var digests: [String] = []
-        for s in [bridgeString(isc_copy_bundle_icon_digest(appPath)),
-                  bridgeString(isc_copy_bundle_icon_digest(resolved)),
-                  bridgeString(isc_copy_bundle_id_icon_digest(bundleIdentifier))] {
+        for s in paths.map({ bridgeString(isc_copy_bundle_icon_digest($0)) }) + [bridgeString(isc_copy_bundle_id_icon_digest(bundleIdentifier))] {
             if let s, !s.isEmpty {
                 let up = s.uppercased()
                 if !digests.contains(up) { digests.append(up) }
@@ -78,26 +121,41 @@ public enum IconServicesOverride {
         var knownKeys = Set(backup.entries.map { $0.key })
         var failures = 0
         var patched = 0
-        var unitCache: [Data: String] = [:]
+        var unitCache: [String: String] = [:]
+        var variantImageCache: [ImageVariant: CGImage] = [:]
 
-        func customUnit(forUnitFile unit: String) -> String? {
+        func variantImage(_ variant: ImageVariant) -> CGImage {
+            if let cached = variantImageCache[variant] { return cached }
+            let image = variant.kind == 0 ? baseCG : (renderedVariant(baseCG, variant: variant) ?? baseCG)
+            variantImageCache[variant] = image
+            return image
+        }
+
+        func variant(for target: AppearanceDescriptor) -> ImageVariant {
+            adaptive ? ImageVariant(kind: target.kind, tintName: target.tintName) : .base
+        }
+
+        func customUnit(forUnitFile unit: String, variant: ImageVariant) -> String? {
+            let cacheKey = "\(unit.uppercased())|\(variant.kind)|\(variant.tintName)"
+            if let cached = unitCache[cacheKey] { return cached }
             guard let header = readHeader(storeDir.appendingPathComponent(unit.uppercased() + ".isdata")) else { return nil }
-            let sig = Data(header[12..<48])
-            if let cached = unitCache[sig] { return cached }
-            guard let unitData = makeUnitData(header: header, image: image) else { return nil }
+            guard let unitData = makeUnitData(header: header, cg: variantImage(variant)) else { return nil }
             let uuidPtr = unitData.withUnsafeBytes { isc_copy_store_unit_uuid($0.baseAddress, $0.count) }
             guard let uuid = bridgeString(uuidPtr)?.uppercased(), !uuid.isEmpty else { return nil }
             let out = tempDir.appendingPathComponent(uuid + ".isdata")
             guard (try? unitData.write(to: out)) != nil else { return nil }
-            unitCache[sig] = uuid
+            unitCache[cacheKey] = uuid
             return uuid
         }
 
+        let recordsByDigest = Dictionary(grouping: records, by: { $0.iconDigest })
         for digest in digests {
-            let existing = records.filter { $0.iconDigest == digest && templates[$0.key] != nil }
-            let existingKeys = Set(existing.map { $0.key })
+            let allExisting = recordsByDigest[digest] ?? []
+            let existing = allExisting
+            let existingKeys = Set(allExisting.map { $0.key })
             for r in existing {
-                guard let newUUID = customUnit(forUnitFile: r.unit) else { failures += 1; continue }
+                let variant = targetByDigest[r.descDigest].map(variant(for:)) ?? .base
+                guard let newUUID = customUnit(forUnitFile: r.unit, variant: variant) else { failures += 1; continue }
                 idx.patchUnit(offset: r.offset, unit: uuidBytes(newUUID)!)
                 idx.setActive(offset: r.offset, 1)
                 patched += 1
@@ -105,45 +163,56 @@ public enum IconServicesOverride {
                                   scale: r.scale, originalUnit: r.unit, offset: r.offset, appended: false, originalActive: r.active)
                 if !knownKeys.contains(entry.key) { backup.entries.append(entry); knownKeys.insert(entry.key) }
             }
-            for (key, raw) in templates.sorted(by: { $0.key < $1.key }) where !existingKeys.contains(key) {
-                let templateUnit = uuidString(Array(raw[0x60..<0x70]))
-                guard let newUUID = customUnit(forUnitFile: templateUnit) else { failures += 1; continue }
-                let newOff = idx.appendRecord(templateRaw: raw, iconDigest: uuidBytes(digest)!, unit: uuidBytes(newUUID)!)
-                patched += 1
-                let parsed = parseRecord(raw, offset: newOff, recSize: raw.count)
-                let entry = Entry(iconDigest: digest, descDigest: parsed.descDigest, min: parsed.min, w: parsed.w, h: parsed.h,
-                                  scale: parsed.scale, originalUnit: templateUnit, offset: newOff, appended: true, originalActive: 1)
-                if !knownKeys.contains(entry.key) { backup.entries.append(entry); knownKeys.insert(entry.key) }
+            for target in targets {
+                for (geometry, templateRaw) in geometriesByScale[target.scale] ?? [] {
+                    let key = "\(target.digest)|\(geometry)"
+                    guard !existingKeys.contains(key) else { continue }
+                    var raw = templateRaw
+                    guard let descBytes = uuidBytes(target.digest) else { failures += 1; continue }
+                    for i in 0..<16 { raw[0x50 + i] = descBytes[i] }
+                    let templateUnit = uuidString(Array(templateRaw[0x60..<0x70]))
+                    guard let newUUID = customUnit(forUnitFile: templateUnit, variant: variant(for: target)) else { failures += 1; continue }
+                    let newOff = idx.appendRecord(templateRaw: raw, iconDigest: uuidBytes(digest)!, unit: uuidBytes(newUUID)!)
+                    patched += 1
+                    let parsed = parseRecord(raw, offset: newOff, recSize: raw.count)
+                    let entry = Entry(iconDigest: digest, descDigest: parsed.descDigest, min: parsed.min, w: parsed.w, h: parsed.h,
+                                      scale: parsed.scale, originalUnit: templateUnit, offset: newOff, appended: true, originalActive: 1)
+                    if !knownKeys.contains(entry.key) { backup.entries.append(entry); knownKeys.insert(entry.key) }
+                }
             }
         }
 
         guard failures == 0, patched > 0 else { return false }
         guard installUnits(tempDir, privilegedToolPath: privilegedToolPath) else { return false }
+
+        // Re-read the index right before swapping it in: refuse to overwrite
+        // any change made since we first read it (e.g. while the admin prompt
+        // was open or by another Iconkeeper process).
+        guard let fresh = try? Data(contentsOf: indexURL), fresh == originalData else { return false }
         guard let backupData = try? JSONEncoder().encode(backup) else { return false }
         let bURL = backupURL(bundleIdentifier)
         try? FileManager.default.createDirectory(at: bURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let oldBackupData = try? Data(contentsOf: bURL)
+        guard (try? backupData.write(to: bURL, options: .atomic)) != nil else { return false }
 
-        // Re-read the index header right before swapping it in: refuse to
-        // overwrite changes made since we first read it (e.g. while the
-        // administrator prompt was open).
-        guard let fresh = try? Data(contentsOf: indexURL),
-              fresh.count >= 20, originalData.count >= 20,
-              fresh[0..<20].elementsEqual(originalData[0..<20]) else { return false }
-
-        killIconServicesAgent()
+        if manageAgent { killIconServicesAgent() }
         guard writeIndex(idx, to: indexURL) else {
-            restartIconServicesAgent()
+            if let oldBackupData {
+                try? oldBackupData.write(to: bURL, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: bURL)
+            }
+            if manageAgent { restartIconServicesAgent() }
             return false
         }
-        guard (try? backupData.write(to: bURL, options: .atomic)) != nil else {
-            restartIconServicesAgent()
-            return false
-        }
-        restartIconServicesAgent()
+        if manageAgent { restartIconServicesAgent() }
         return true
     }
 
     public static func restore(bundleIdentifier: String, privilegedToolPath: String?) -> Bool {
+        let lockFD = acquireLock()
+        guard lockFD >= 0 else { return false }
+        defer { releaseLock(lockFD) }
         let bURL = backupURL(bundleIdentifier)
         guard let backupData = try? Data(contentsOf: bURL),
               let backup = try? JSONDecoder().decode(Backup.self, from: backupData),
@@ -152,18 +221,27 @@ public enum IconServicesOverride {
               let originalData = try? Data(contentsOf: indexURL) else { return false }
         var idx = IconServicesIndex(data: originalData)
         let records = idx.records()
-        // Match every entry first (offset, then digest/size key). If any entry
-        // is missing, refuse: a partial restore would corrupt the backup state.
+        // Match offset first, then unique digest/size key. Missing appended
+        // entries can be skipped after an interrupted apply; missing existing
+        // entries still refuse the restore.
         var matched: [(Entry, IconServicesRecord)] = []
+        var byOffset: [UInt32: IconServicesRecord] = [:]
+        var byKey: [String: [IconServicesRecord]] = [:]
+        for r in records {
+            byOffset[r.offset] = r
+            byKey[r.matchKey, default: []].append(r)
+        }
         for e in backup.entries {
-            let byOffset = records.first { r in
-                r.offset == e.offset && r.iconDigest == e.iconDigest && r.descDigest == e.descDigest
-                    && r.min == e.min && r.w == e.w && r.h == e.h && r.scale == e.scale
+            let r: IconServicesRecord?
+            if let candidate = byOffset[e.offset], candidate.matchKey == e.key {
+                r = candidate
+            } else {
+                r = byKey[e.key]?.first
             }
-            let byKey = records.first { r in
-                r.iconDigest == e.iconDigest && r.descDigest == e.descDigest && r.min == e.min && r.w == e.w && r.h == e.h && r.scale == e.scale
+            guard let r else {
+                if e.appended { continue }
+                return false
             }
-            guard let r = byOffset ?? byKey else { return false }
             matched.append((e, r))
         }
         for (e, r) in matched {
@@ -216,6 +294,46 @@ public enum IconServicesOverride {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }
 
+    static func lockURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("com.zeb.iconkeeper", isDirectory: true)
+            .appendingPathComponent("IconServices.lock")
+    }
+
+    private static var lockDepth = 0
+    private static var heldLockFD: Int32 = -1
+
+    static func acquireLock() -> Int32 {
+        if lockDepth > 0 {
+            lockDepth += 1
+            return 0
+        }
+        let url = lockURL()
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return -1 }
+        if flock(fd, LOCK_EX) != 0 {
+            close(fd)
+            return -1
+        }
+        lockDepth = 1
+        heldLockFD = fd
+        return fd
+    }
+
+    static func releaseLock(_ fd: Int32) {
+        if lockDepth > 1 {
+            lockDepth -= 1
+            return
+        }
+        if heldLockFD >= 0 {
+            flock(heldLockFD, LOCK_UN)
+            close(heldLockFD)
+            heldLockFD = -1
+        }
+        lockDepth = 0
+    }
+
     static func backupURL(_ bundleIdentifier: String) -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let safeID = IconStore.isValidBundleIdentifier(bundleIdentifier) ? bundleIdentifier : "_invalid"
@@ -237,18 +355,69 @@ public enum IconServicesOverride {
         return Array(data[0..<48])
     }
 
-    static func makeUnitData(header: [UInt8], image: NSImage) -> Data? {
+    static func renderedVariant(_ cg: CGImage, variant: ImageVariant) -> CGImage? {
+        let w = cg.width, h = cg.height
+        switch variant.kind {
+        case 1, 2:
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            let rect = CGRect(x: 0, y: 0, width: w, height: h)
+            ctx.clear(rect)
+            ctx.draw(cg, in: rect)
+            if variant.kind == 1 {
+                ctx.setBlendMode(.sourceAtop)
+                ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.30))
+                ctx.fill(rect)
+            } else {
+                ctx.setBlendMode(.sourceAtop)
+                ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.18))
+                ctx.fill(rect)
+                ctx.setBlendMode(.destinationIn)
+                ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.82))
+                ctx.fill(rect)
+            }
+            return ctx.makeImage()
+        case 3:
+            guard let filter = CIFilter(name: "CIColorMonochrome") else { return cg }
+            let ci = CIImage(cgImage: cg)
+            let (r, g, b) = tintComponents(variant.tintName)
+            filter.setValue(ci, forKey: kCIInputImageKey)
+            filter.setValue(CIColor(red: r, green: g, blue: b, alpha: 1), forKey: kCIInputColorKey)
+            filter.setValue(1.0, forKey: kCIInputIntensityKey)
+            guard let output = filter.outputImage,
+                  let result = CIContext().createCGImage(output, from: ci.extent) else { return cg }
+            return result
+        default:
+            return cg
+        }
+    }
+
+    nonisolated static func tintComponents(_ name: UInt32) -> (CGFloat, CGFloat, CGFloat) {
+        switch name {
+        case 2: return (0.95, 0.25, 0.25)
+        case 3: return (1.0, 0.58, 0.20)
+        case 4: return (1.0, 0.84, 0.20)
+        case 5: return (0.30, 0.85, 0.35)
+        case 6: return (0.25, 0.55, 1.0)
+        case 7: return (0.70, 0.40, 1.0)
+        case 8: return (1.0, 0.40, 0.70)
+        case 9: return (0.55, 0.55, 0.60)
+        default: return (0.478431, 1.0, 1.0)
+        }
+    }
+
+    static func makeUnitData(header: [UInt8], cg: CGImage) -> Data? {
         guard let ver = header.loadU32(0), ver == 9,
               let scaleBits = header.loadU32(12),
               let wPts = header.loadFloat(16), let hPts = header.loadFloat(20),
               let flags = header.loadU32(40), let ratio = header.loadU32(44) else { return nil }
         guard wPts.isFinite, hPts.isFinite, wPts > 0, wPts <= 4096, hPts > 0, hPts <= 4096,
-              [1, 2, 3].contains(scaleBits) else { return nil }
+              [1, 2, 3].contains(scaleBits),
+              flags == 0x400201 || flags == 0x200000 else { return nil }
         let scale = Float(scaleBits)
         let pxW = Int((wPts * scale).rounded())
         let pxH = Int((hPts * scale).rounded())
-        guard pxW > 0, pxH > 0, pxW <= 8192, pxH <= 8192, pxW * pxH <= 16_777_216,
-              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        guard pxW > 0, pxH > 0, pxW <= 8192, pxH <= 8192, pxW * pxH <= 16_777_216 else { return nil }
         guard let ctx = CGContext(data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: pxW * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
@@ -321,6 +490,9 @@ public enum IconServicesOverride {
         return pids
     }
 
+    public static func suspendIconServicesAgent() { killIconServicesAgent() }
+    public static func resumeIconServicesAgent() { restartIconServicesAgent() }
+
     static func killIconServicesAgent() {
         let pids = agentPIDs()
         for pid in pids { kill(pid, SIGKILL) }
@@ -383,6 +555,10 @@ public enum IconServicesOverride {
         return "\(sub(0,8))-\(sub(8,12))-\(sub(12,16))-\(sub(16,20))-\(sub(20,32))"
     }
 
+    nonisolated static func geometryKey(min: Double, w: Double, h: Double, scale: UInt32) -> String {
+        "\(min.bitPattern)|\(w.bitPattern)|\(h.bitPattern)|\(scale)"
+    }
+
     nonisolated static func parseRecord(_ raw: [UInt8], offset: UInt32, recSize: Int) -> IconServicesRecord {
         IconServicesRecord(offset: offset, recSize: recSize,
             iconDigest: uuidString(Array(raw[0x08..<0x18])),
@@ -393,13 +569,51 @@ public enum IconServicesOverride {
             unit: uuidString(Array(raw[0x60..<0x70])), raw: raw)
     }
 
+    nonisolated static func parseAppearanceDescriptorLines(_ text: String) -> [AppearanceDescriptor] {
+        var out: [AppearanceDescriptor] = []
+        var seen = Set<String>()
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: "\t")
+            guard parts.count >= 4 else { continue }
+            let digest = String(parts[0]).uppercased()
+            guard uuidBytes(digest) != nil, seen.insert(digest).inserted,
+                  let scale = UInt32(parts[1]), [1, 2].contains(scale),
+                  let kind = UInt32(parts[2]), kind <= 3,
+                  let tint = UInt32(parts[3]) else { continue }
+            out.append(AppearanceDescriptor(digest: digest, scale: scale, kind: kind, tintName: tint))
+        }
+        return out
+    }
+
+    public static func appearanceSignature() -> String {
+        bridgeString(isc_copy_appearance_signature()) ?? ""
+    }
+
+    public static func indexModificationDate() -> Date? {
+        guard let url = indexURL() else { return nil }
+        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    static func appearanceDescriptors() -> [AppearanceDescriptor] {
+        let text = bridgeString(isc_copy_appearance_descriptor_digests()) ?? ""
+        var out = parseAppearanceDescriptorLines(text)
+        let existing = Set(out.map { $0.digest })
+        for d in templateDescs where !existing.contains(d) {
+            if let scale = baseDescScales[d] {
+                out.append(AppearanceDescriptor(digest: d, scale: scale, kind: 0, tintName: 0))
+            }
+        }
+        return out.sorted { $0.digest < $1.digest }
+    }
+
     static func collectTemplates(from records: [IconServicesRecord], storeDir: URL) -> [String: [UInt8]] {
         var out: [String: [UInt8]] = [:]
         for r in records where templateDescs.contains(r.descDigest) {
-            guard out[r.key] == nil else { continue }
+            let geometry = geometryKey(min: r.min, w: r.w, h: r.h, scale: r.scale)
+            guard out[geometry] == nil else { continue }
             guard FileManager.default.isReadableFile(atPath: storeDir.appendingPathComponent(r.unit.uppercased() + ".isdata").path) else { continue }
             guard r.raw.count == r.recSize else { continue }
-            out[r.key] = r.raw
+            out[geometry] = r.raw
         }
         return out
     }
@@ -417,11 +631,13 @@ struct IconServicesRecord: Sendable {
     let descDigest: String
     let unit: String
     let raw: [UInt8]
-    var key: String { "\(descDigest)|\(min.bitPattern)|\(w.bitPattern)|\(h.bitPattern)|\(scale)" }
+    var key: String { "\(descDigest)|\(IconServicesOverride.geometryKey(min: min, w: w, h: h, scale: scale))" }
+    var matchKey: String { "\(iconDigest)|\(descDigest)|\(min.bitPattern)|\(w.bitPattern)|\(h.bitPattern)|\(scale)" }
 }
 
 struct IconServicesIndex: Sendable {
     var bytes: [UInt8]
+    var bucketTails: [Int: UInt32] = [:]
     let headerSize = 20
     init(data: Data) { bytes = Array(data) }
 
@@ -467,6 +683,7 @@ struct IconServicesIndex: Sendable {
         if newBase + rs > bytes.count {
             bytes.append(contentsOf: [UInt8](repeating: 0, count: newBase + rs - bytes.count))
         }
+        let b = bucketIndex(iconDigest)
         var rec = [UInt8](repeating: 0, count: rs)
         for i in 0..<min(rs, templateRaw.count) { rec[i] = templateRaw[i] }
         func put(_ off: Int, _ arr: [UInt8]) { for i in 0..<arr.count where off + i < rs { rec[off + i] = arr[i] } }
@@ -483,23 +700,31 @@ struct IconServicesIndex: Sendable {
 
         writeU32(8, UInt32(oldCount + 1))
         writeU32(16, UInt32(Int(heap) + rs))
-        let b = bucketIndex(iconDigest)
-        let headOff = Int(buckets) > 0 ? Int(bytes.loadU32(headerSize + b * 8) ?? 0) : 0
-        if headOff == 0 {
-            writeU32(headerSize + b * 8, UInt32(newOff))
-            writeU32(headerSize + b * 8 + 4, UInt32(rs))
-        } else {
-            var cur = headOff
-            var hops = 0
-            while hops < 100_000 {
-                let next = Int(bytes.loadU32(heapBase + cur + 0x18) ?? 0)
-                if next == 0 {
-                    writeU32(heapBase + cur + 0x18, UInt32(newOff))
-                    writeU32(heapBase + cur + 0x1c, UInt32(rs))
-                    break
+        if Int(buckets) > 0 {
+            let headOff = bytes.loadU32(headerSize + b * 8) ?? 0
+            let headSize = bytes.loadU32(headerSize + b * 8 + 4) ?? 0
+            if headOff == 0 && headSize == 0 {
+                writeU32(headerSize + b * 8, UInt32(newOff))
+                writeU32(headerSize + b * 8 + 4, UInt32(rs))
+                bucketTails[b] = UInt32(newOff)
+            } else {
+                let tailOff: UInt32
+                if let cached = bucketTails[b] {
+                    tailOff = cached
+                } else {
+                    var cur = headOff
+                    var hops = 0
+                    while hops < 200_000 {
+                        let next = bytes.loadU32(heapBase + Int(cur) + 0x18) ?? 0
+                        if next == 0 { break }
+                        cur = next
+                        hops += 1
+                    }
+                    tailOff = cur
                 }
-                cur = next
-                hops += 1
+                writeU32(heapBase + Int(tailOff) + 0x18, UInt32(newOff))
+                writeU32(heapBase + Int(tailOff) + 0x1c, UInt32(rs))
+                bucketTails[b] = UInt32(newOff)
             }
         }
         return UInt32(newOff)

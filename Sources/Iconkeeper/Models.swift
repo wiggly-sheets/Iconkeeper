@@ -25,8 +25,23 @@ final class AppModel {
     private(set) var privilegedInstalled = false
     /// Bumped after icon store changes so SwiftUI re-reads stored icon files.
     private(set) var iconRevision = 0
+    @ObservationIgnored private var appearanceMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var lastAppearanceSignature = ""
+    @ObservationIgnored private var isReapplyingSealedIcons = false
+    @ObservationIgnored private var pendingSealedReapply = false
+    @ObservationIgnored private var watchedIndexModDate: Date?
+    @ObservationIgnored private var appearanceWatchDeadline = Date.distantPast
+    @ObservationIgnored private var indexRetryCount = 0
+    private static let appearanceMigrationKey = "iconServicesAppearanceMigratedIDsV4"
+    var adaptiveIconAppearance: Bool {
+        didSet {
+            UserDefaults.standard.set(adaptiveIconAppearance, forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey)
+            if oldValue != adaptiveIconAppearance { reapplySealedIcons() }
+        }
+    }
 
     init() {
+        adaptiveIconAppearance = UserDefaults.standard.bool(forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey)
         extraFolders = UserDefaults.standard.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
         scanner.extraDirectories = extraFolders
         refreshHelperStatus()
@@ -38,9 +53,49 @@ final class AppModel {
                 self.iconRevision += 1
                 self.refreshMenuState()
             }
+            let migrated = Set(UserDefaults.standard.stringArray(forKey: Self.appearanceMigrationKey) ?? [])
+            let pending = apps.filter {
+                IconApplier.isSealedSystemApp($0.path) && self.store.hasCustomIcon(for: $0.bundleIdentifier)
+                    && !migrated.contains($0.bundleIdentifier)
+            }
+            if !pending.isEmpty { self.reapplySealedIcons(apps: pending, refresh: false) }
         }
         if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
             showHelperPrompt = true
+        }
+        lastAppearanceSignature = IconServicesOverride.appearanceSignature()
+        watchedIndexModDate = IconServicesOverride.indexModificationDate()
+        appearanceMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                let now = Date()
+                let signature = IconServicesOverride.appearanceSignature()
+                if signature != self.lastAppearanceSignature {
+                    self.lastAppearanceSignature = signature
+                    self.appearanceWatchDeadline = now.addingTimeInterval(20)
+                    self.indexRetryCount = 0
+                    let ok = self.reapplySealedIcons()
+                    self.watchedIndexModDate = IconServicesOverride.indexModificationDate()
+                    if !ok { self.watchedIndexModDate = nil }
+                }
+                if now < self.appearanceWatchDeadline,
+                   let mod = IconServicesOverride.indexModificationDate(),
+                   mod != self.watchedIndexModDate {
+                    let ok = self.reapplySealedIcons()
+                    self.watchedIndexModDate = IconServicesOverride.indexModificationDate() ?? mod
+                    if !ok {
+                        self.indexRetryCount += 1
+                        if self.indexRetryCount <= 5 {
+                            self.watchedIndexModDate = nil
+                        } else {
+                            self.appearanceWatchDeadline = .distantPast
+                        }
+                    } else {
+                        self.indexRetryCount = 0
+                    }
+                }
+            }
         }
     }
 
@@ -89,6 +144,51 @@ final class AppModel {
 
     func requestChoose() { chooseRequest += 1 }
     func requestBrowse() { browseRequest += 1 }
+
+    @discardableResult
+    func reapplySealedIcons(apps: [AppRecord]? = nil, refresh: Bool = true) -> Bool {
+        if isReapplyingSealedIcons {
+            pendingSealedReapply = true
+            return true
+        }
+        isReapplyingSealedIcons = true
+        defer {
+            isReapplyingSealedIcons = false
+            if pendingSealedReapply {
+                pendingSealedReapply = false
+                reapplySealedIcons()
+            }
+        }
+        let targets = (apps ?? scanner.apps).filter {
+            IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier)
+        }
+        guard !targets.isEmpty else { return true }
+        var failures = 0
+        var migrated = Set(UserDefaults.standard.stringArray(forKey: Self.appearanceMigrationKey) ?? [])
+        IconServicesOverride.suspendIconServicesAgent()
+        defer { IconServicesOverride.resumeIconServicesAgent() }
+        for app in targets {
+            let url = store.storedURL(for: app.bundleIdentifier)
+            if !IconServicesOverride.apply(imageURL: url, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier,
+                                           privilegedToolPath: privilegedToolPath, adaptive: adaptiveIconAppearance,
+                                           manageAgent: false) {
+                failures += 1
+            }
+            // Record the attempt even on failure so a cancelled prompt is not
+            // retried on every Spotlight refresh; the Reapply button retries.
+            migrated.insert(app.bundleIdentifier)
+        }
+        UserDefaults.standard.set(Array(migrated).sorted(), forKey: Self.appearanceMigrationKey)
+        if refresh { scanner.requestRefresh() }
+        iconRevision += 1
+        if failures == 0 {
+            appearanceWatchDeadline = Date().addingTimeInterval(20)
+            watchedIndexModDate = IconServicesOverride.indexModificationDate()
+        } else {
+            errorMessage = "Could not reapply \(failures) icon(s)."
+        }
+        return failures == 0
+    }
 
     func refreshPrivileged() {
         privilegedInstalled = PrivilegedHelperInstaller.isInstalled
@@ -190,12 +290,12 @@ final class AppModel {
             if let storedData {
                 let applied: Bool
                 if let sourceURL {
-                    applied = IconServicesOverride.apply(imageURL: sourceURL, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath)
+                    applied = IconServicesOverride.apply(imageURL: sourceURL, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath, adaptive: adaptiveIconAppearance)
                 } else {
                     let temp = FileManager.default.temporaryDirectory
                         .appending(path: "iconkeeper-undo-\(UUID().uuidString)")
                     guard (try? storedData.write(to: temp)) != nil else { return false }
-                    applied = IconServicesOverride.apply(imageURL: temp, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath)
+                    applied = IconServicesOverride.apply(imageURL: temp, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath, adaptive: adaptiveIconAppearance)
                     try? FileManager.default.removeItem(at: temp)
                 }
                 guard applied else { return false }
