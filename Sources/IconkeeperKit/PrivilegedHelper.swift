@@ -46,7 +46,6 @@ public enum PrivilegedHelperPolicy {
     }
 }
 
-@MainActor
 public enum PrivilegedHelperInstaller {
     public static let installDir = "/usr/local/lib/iconkeeper"
     public static var installedToolPath: String { installDir + "/IconkeeperTool" }
@@ -109,7 +108,6 @@ public enum PrivilegedHelperInstaller {
 
 /// Runs a shell command as root. Prefers sudo's Touch ID PAM prompt when the
 /// user has pam_tid configured, otherwise falls back to AppleScript's admin prompt.
-@MainActor
 public enum PrivilegedCommandRunner {
     public static func run(_ command: String) -> Bool {
         guard let direct = PrivilegedHelperPolicy.appleScriptQuoted(command) else { return false }

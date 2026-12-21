@@ -1,14 +1,13 @@
-import AppKit
 import CoreGraphics
 import CoreImage
 import Darwin
 import Foundation
+import ImageIO
 import IconServicesBridge
 
 /// Overrides app icons through the private IconServices store index.
 /// Works for bundles on the sealed system volume (Safari, Finder), where
 /// writing an Icon file is impossible. Fragile across macOS updates.
-@MainActor
 public enum IconServicesOverride {
     struct Backup: Codable {
         var entries: [Entry]
@@ -62,8 +61,8 @@ public enum IconServicesOverride {
         let lockFD = acquireLock()
         guard lockFD >= 0 else { return false }
         defer { releaseLock(lockFD) }
-        guard let image = NSImage(contentsOf: imageURL),
-              let baseCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard let source = CGImageSourceCreateWithURL(imageURL as CFURL, nil),
+              let baseCG = CGImageSourceCreateImageAtIndex(source, 0, nil),
               let indexURL = indexURL(),
               let storeDir = storeDirectory(),
               let originalData = try? Data(contentsOf: indexURL) else { return false }
@@ -300,38 +299,51 @@ public enum IconServicesOverride {
             .appendingPathComponent("IconServices.lock")
     }
 
-    private static var lockDepth = 0
-    private static var heldLockFD: Int32 = -1
+    private final class OverrideLock: @unchecked Sendable {
+        private let lock = NSRecursiveLock()
+        private var depth = 0
+        private var heldFD: Int32 = -1
+
+        func acquire() -> Int32 {
+            lock.lock()
+            if depth > 0 {
+                depth += 1
+                return 1
+            }
+            let url = IconServicesOverride.lockURL()
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let fd = open(url.path, O_CREAT | O_RDWR, 0o600)
+            guard fd >= 0 else { lock.unlock(); return -1 }
+            if flock(fd, LOCK_EX) != 0 {
+                close(fd)
+                lock.unlock()
+                return -1
+            }
+            depth = 1
+            heldFD = fd
+            return fd
+        }
+
+        func release(_ fd: Int32) {
+            guard depth > 0 else { return }
+            depth -= 1
+            if depth == 0, heldFD >= 0 {
+                flock(heldFD, LOCK_UN)
+                close(heldFD)
+                heldFD = -1
+            }
+            lock.unlock()
+        }
+    }
+
+    private static let processLock = OverrideLock()
 
     static func acquireLock() -> Int32 {
-        if lockDepth > 0 {
-            lockDepth += 1
-            return 0
-        }
-        let url = lockURL()
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(url.path, O_CREAT | O_RDWR, 0o600)
-        guard fd >= 0 else { return -1 }
-        if flock(fd, LOCK_EX) != 0 {
-            close(fd)
-            return -1
-        }
-        lockDepth = 1
-        heldLockFD = fd
-        return fd
+        processLock.acquire()
     }
 
     static func releaseLock(_ fd: Int32) {
-        if lockDepth > 1 {
-            lockDepth -= 1
-            return
-        }
-        if heldLockFD >= 0 {
-            flock(heldLockFD, LOCK_UN)
-            close(heldLockFD)
-            heldLockFD = -1
-        }
-        lockDepth = 0
+        processLock.release(fd)
     }
 
     static func backupURL(_ bundleIdentifier: String) -> URL {

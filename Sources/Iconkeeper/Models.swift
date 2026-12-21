@@ -36,7 +36,9 @@ final class AppModel {
     var adaptiveIconAppearance: Bool {
         didSet {
             UserDefaults.standard.set(adaptiveIconAppearance, forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey)
-            if oldValue != adaptiveIconAppearance { reapplySealedIcons() }
+            if oldValue != adaptiveIconAppearance {
+                Task { _ = await self.reapplySealedIcons() }
+            }
         }
     }
 
@@ -58,7 +60,9 @@ final class AppModel {
                 IconApplier.isSealedSystemApp($0.path) && self.store.hasCustomIcon(for: $0.bundleIdentifier)
                     && !migrated.contains($0.bundleIdentifier)
             }
-            if !pending.isEmpty { self.reapplySealedIcons(apps: pending, refresh: false) }
+            if !pending.isEmpty {
+                Task { _ = await self.reapplySealedIcons(apps: pending, refresh: false) }
+            }
         }
         if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
             showHelperPrompt = true
@@ -75,14 +79,14 @@ final class AppModel {
                     self.lastAppearanceSignature = signature
                     self.appearanceWatchDeadline = now.addingTimeInterval(20)
                     self.indexRetryCount = 0
-                    let ok = self.reapplySealedIcons()
+                    let ok = await self.reapplySealedIcons()
                     self.watchedIndexModDate = IconServicesOverride.indexModificationDate()
                     if !ok { self.watchedIndexModDate = nil }
-                }
-                if now < self.appearanceWatchDeadline,
-                   let mod = IconServicesOverride.indexModificationDate(),
-                   mod != self.watchedIndexModDate {
-                    let ok = self.reapplySealedIcons()
+                } else if !self.isReapplyingSealedIcons,
+                          now < self.appearanceWatchDeadline,
+                          let mod = IconServicesOverride.indexModificationDate(),
+                          mod != self.watchedIndexModDate {
+                    let ok = await self.reapplySealedIcons()
                     self.watchedIndexModDate = IconServicesOverride.indexModificationDate() ?? mod
                     if !ok {
                         self.indexRetryCount += 1
@@ -145,39 +149,54 @@ final class AppModel {
     func requestChoose() { chooseRequest += 1 }
     func requestBrowse() { browseRequest += 1 }
 
+    private struct SealedReapplyJob: Sendable {
+        let bundleIdentifier: String
+        let appPath: String
+        let imageURL: URL
+    }
+
     @discardableResult
-    func reapplySealedIcons(apps: [AppRecord]? = nil, refresh: Bool = true) -> Bool {
+    func reapplySealedIcons(apps: [AppRecord]? = nil, refresh: Bool = true) async -> Bool {
         if isReapplyingSealedIcons {
             pendingSealedReapply = true
             return true
-        }
-        isReapplyingSealedIcons = true
-        defer {
-            isReapplyingSealedIcons = false
-            if pendingSealedReapply {
-                pendingSealedReapply = false
-                reapplySealedIcons()
-            }
         }
         let targets = (apps ?? scanner.apps).filter {
             IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier)
         }
         guard !targets.isEmpty else { return true }
-        var failures = 0
-        var migrated = Set(UserDefaults.standard.stringArray(forKey: Self.appearanceMigrationKey) ?? [])
-        IconServicesOverride.suspendIconServicesAgent()
-        defer { IconServicesOverride.resumeIconServicesAgent() }
-        for app in targets {
-            let url = store.storedURL(for: app.bundleIdentifier)
-            if !IconServicesOverride.apply(imageURL: url, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier,
-                                           privilegedToolPath: privilegedToolPath, adaptive: adaptiveIconAppearance,
-                                           manageAgent: false) {
-                failures += 1
+        isReapplyingSealedIcons = true
+        defer {
+            isReapplyingSealedIcons = false
+            if pendingSealedReapply {
+                pendingSealedReapply = false
+                Task { _ = await self.reapplySealedIcons() }
             }
-            // Record the attempt even on failure so a cancelled prompt is not
-            // retried on every Spotlight refresh; the Reapply button retries.
-            migrated.insert(app.bundleIdentifier)
         }
+        let jobs = targets.map {
+            SealedReapplyJob(bundleIdentifier: $0.bundleIdentifier, appPath: $0.path,
+                             imageURL: store.storedURL(for: $0.bundleIdentifier))
+        }
+        let adaptive = adaptiveIconAppearance
+        let toolPath = privilegedToolPath
+        let (failures, attempted) = await Task.detached(priority: .userInitiated) {
+            var failures = 0
+            IconServicesOverride.suspendIconServicesAgent()
+            defer { IconServicesOverride.resumeIconServicesAgent() }
+            for job in jobs {
+                if !IconServicesOverride.apply(imageURL: job.imageURL, toAppPath: job.appPath,
+                                               bundleIdentifier: job.bundleIdentifier,
+                                               privilegedToolPath: toolPath, adaptive: adaptive,
+                                               manageAgent: false) {
+                    failures += 1
+                }
+            }
+            return (failures, jobs.map(\.bundleIdentifier))
+        }.value
+        var migrated = Set(UserDefaults.standard.stringArray(forKey: Self.appearanceMigrationKey) ?? [])
+        migrated.formUnion(attempted)
+        // Record the attempt even on failure so a cancelled prompt is not
+        // retried on every Spotlight refresh; the Reapply button retries.
         UserDefaults.standard.set(Array(migrated).sorted(), forKey: Self.appearanceMigrationKey)
         if refresh { scanner.requestRefresh() }
         iconRevision += 1

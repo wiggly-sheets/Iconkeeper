@@ -36,7 +36,7 @@ struct SettingsView: View {
                     get: { model.adaptiveIconAppearance },
                     set: { model.adaptiveIconAppearance = $0 }
                 ))
-                Button("Reapply Custom Icons") { model.reapplySealedIcons() }
+                Button("Reapply Custom Icons") { Task { _ = await model.reapplySealedIcons() } }
                 Text("By default custom icons stay visible but unchanged in every icon appearance mode. Adaptive artwork derives darker, translucent and tinted versions for system apps using the IconServices override.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Note: The macOS Clear icon style may restyle custom icons in the Dock after the system renders them; Tinted keeps original artwork. This is a macOS limitation that Iconkeeper cannot override.")
