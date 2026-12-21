@@ -31,12 +31,14 @@ import Testing
         try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
         let legacy = store.directory.appending(path: "com.example.app")
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: legacy)
+        #expect(store.storedIconModificationDates()["com.example.app"] != nil)
 
         let record = AppRecord(name: "Nicotine+.app", bundleIdentifier: "com.example.app", path: "/Applications/Nicotine+.app")
         #expect(store.renameStoredIcons(for: [record]))
         #expect(store.storedURL(for: "com.example.app").lastPathComponent == "Nicotine+.png")
         #expect(!FileManager.default.fileExists(atPath: legacy.path))
         #expect(store.hasCustomIcon(for: "com.example.app"))
+        #expect(store.storedIconModificationDates()["com.example.app"] != nil)
         #expect(!store.renameStoredIcons(for: [record]))
     }
 

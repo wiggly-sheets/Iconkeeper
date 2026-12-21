@@ -216,6 +216,31 @@ public struct IconStore: Sendable {
         return ids.sorted()
     }
 
+    /// Modification dates for stored icons keyed by bundle id, including legacy files.
+    public func storedIconModificationDates() -> [String: Date] {
+        let fm = FileManager.default
+        let manifest = loadManifest()
+        var dates: [String: Date] = [:]
+        var referenced = Set<String>()
+        for (id, entry) in manifest.icons {
+            let url = directory.appending(path: entry.file)
+            if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                dates[id] = date
+                referenced.insert(entry.file)
+            }
+        }
+        let items = (try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        )) ?? []
+        for url in items where !url.lastPathComponent.hasPrefix(".") && !referenced.contains(url.lastPathComponent) {
+            if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                dates[url.lastPathComponent] = date
+            }
+        }
+        return dates
+    }
+
     /// Renames stored icons to match each app's current display name, including
     /// legacy bundle-id files. Returns true when any name or index entry changed.
     @discardableResult

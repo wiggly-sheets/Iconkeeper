@@ -3,6 +3,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 import IconkeeperKit
 
+private enum AppFilter: String {
+    case all, custom, original
+
+    var emptyDescription: String {
+        switch self {
+        case .all: ""
+        case .custom: "No apps have a custom icon."
+        case .original: "No apps are using their original icon."
+        }
+    }
+}
+
+private enum AppSort: String {
+    case name, customFirst, recentlyChanged
+}
+
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var dropTargeted = false
@@ -16,6 +32,11 @@ struct ContentView: View {
     @State private var newProfileName = ""
     @FocusState private var newProfileFocused
     @SceneStorage("selectionPath") private var savedSelection: String?
+    @AppStorage("sidebarAppFilter") private var appFilterRaw = AppFilter.all.rawValue
+    @AppStorage("sidebarAppSort") private var appSortRaw = AppSort.name.rawValue
+
+    private var filterOption: AppFilter { AppFilter(rawValue: appFilterRaw) ?? .all }
+    private var sortOption: AppSort { AppSort(rawValue: appSortRaw) ?? .name }
 
     var body: some View {
         NavigationSplitView {
@@ -38,11 +59,16 @@ struct ContentView: View {
         }
         .onChange(of: model.browseRequest) { _, _ in showBrowse = true }
         .onAppear {
-            if let savedSelection, model.selectionPath == nil { model.selectionPath = savedSelection }
+            if let savedSelection, model.selectionPath == nil, visibleApps.contains(where: { $0.path == savedSelection }) {
+                model.selectionPath = savedSelection
+            }
+            if model.selectionPath == nil { model.selectionPath = visibleApps.first?.path }
         }
         .onChange(of: model.selectionPath) { _, new in savedSelection = new }
-        .onChange(of: model.filteredApps) { _, apps in
-            if model.selectionPath == nil { model.selectionPath = apps.first?.path }
+        .onChange(of: visibleApps) { _, apps in
+            if model.selectionPath == nil || !apps.contains(where: { $0.path == model.selectionPath }) {
+                model.selectionPath = apps.first?.path
+            }
         }
         .alert("Unable to Change Icon", isPresented: errorBinding) {
             Button("OK") { model.errorMessage = nil }
@@ -141,14 +167,53 @@ struct ContentView: View {
         newProfileName = ""
     }
 
+    private var visibleApps: [AppRecord] {
+        _ = model.iconRevision
+        let base = model.filteredApps
+        guard filterOption != .all || sortOption != .name else { return base }
+        let dates = model.store.storedIconModificationDates()
+        let filtered: [AppRecord]
+        switch filterOption {
+        case .all:
+            filtered = base
+        case .custom:
+            filtered = base.filter { dates[$0.bundleIdentifier] != nil }
+        case .original:
+            filtered = base.filter { dates[$0.bundleIdentifier] == nil }
+        }
+        switch sortOption {
+        case .name:
+            return filtered
+        case .customFirst:
+            return filtered.sorted { lhs, rhs in
+                let lCustom = dates[lhs.bundleIdentifier] != nil
+                let rCustom = dates[rhs.bundleIdentifier] != nil
+                if lCustom != rCustom { return lCustom }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        case .recentlyChanged:
+            return filtered.sorted { lhs, rhs in
+                let lDate = dates[lhs.bundleIdentifier]
+                let rDate = dates[rhs.bundleIdentifier]
+                switch (lDate, rDate) {
+                case let (l?, r?) where l != r: return l > r
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                }
+            }
+        }
+    }
+
     private var errorBinding: Binding<Bool> {
         Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
     }
 
     private var sidebar: some View {
         @Bindable var model = model
+        let apps = visibleApps
         return VStack(spacing: 8) {
-            List(model.filteredApps, selection: $model.selectionPath) { app in
+            List(apps, selection: $model.selectionPath) { app in
             HStack(spacing: 8) {
                 Image(nsImage: appIconImage(for: app))
                     .resizable().scaledToFit().frame(width: 24, height: 24)
@@ -170,37 +235,56 @@ struct ContentView: View {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search apps")
-        Menu {
-            Button("Save Current as Profile…") { showSaveProfile = true }
-            Button("Import Profile…") { chooseProfileToImport() }
-            if model.profiles.isEmpty {
-                Button("No profiles saved") {}.disabled(true)
-            } else {
-                Divider()
-                ForEach(model.profiles, id: \.self) { name in
-                    Menu(name) {
-                        Button("Apply Profile") { applyProfileName = name }
-                        Button("Export Profile…") { exportProfile(name) }
-                        Button("Delete Profile", role: .destructive) { deleteProfileName = name }
+        HStack(spacing: 8) {
+            Menu {
+                menuChoice("All Apps", selected: filterOption == .all) { appFilterRaw = AppFilter.all.rawValue }
+                menuChoice("Custom Icons", selected: filterOption == .custom) { appFilterRaw = AppFilter.custom.rawValue }
+                menuChoice("Original Icons", selected: filterOption == .original) { appFilterRaw = AppFilter.original.rawValue }
+            } label: {
+                Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+            }
+            .menuStyle(.borderlessButton)
+            Menu {
+                menuChoice("Name", selected: sortOption == .name) { appSortRaw = AppSort.name.rawValue }
+                menuChoice("Custom First", selected: sortOption == .customFirst) { appSortRaw = AppSort.customFirst.rawValue }
+                menuChoice("Recently Changed", selected: sortOption == .recentlyChanged) { appSortRaw = AppSort.recentlyChanged.rawValue }
+            } label: {
+                Label("Sort", systemImage: "arrow.up.arrow.down")
+            }
+            .menuStyle(.borderlessButton)
+            Menu {
+                Button("Save Current as Profile…") { showSaveProfile = true }
+                Button("Import Profile…") { chooseProfileToImport() }
+                if model.profiles.isEmpty {
+                    Button("No profiles saved") {}.disabled(true)
+                } else {
+                    Divider()
+                    ForEach(model.profiles, id: \.self) { name in
+                        Menu(name) {
+                            Button("Apply Profile") { applyProfileName = name }
+                            Button("Export Profile…") { exportProfile(name) }
+                            Button("Delete Profile", role: .destructive) { deleteProfileName = name }
+                        }
                     }
                 }
+            } label: {
+                Label("Profiles", systemImage: "person.crop.square.stack")
             }
-        } label: {
-            Label("Profiles", systemImage: "person.crop.square.stack")
+            .menuStyle(.borderlessButton)
+            Spacer(minLength: 0)
         }
-        .menuStyle(.borderlessButton)
         .padding(.horizontal, 8)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationSplitViewColumnWidth(min: 240, ideal: 300)
         .safeAreaInset(edge: .bottom) {
-            Text("\(model.filteredApps.count) apps")
+            Text("\(apps.count) apps")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 4)
         }
         .overlay {
-            if model.filteredApps.isEmpty {
+            if apps.isEmpty {
                 if model.scanner.isLoading {
                     ContentUnavailableView {
                         Label("Loading Apps…", systemImage: "hourglass")
@@ -215,6 +299,12 @@ struct ContentView: View {
                         systemImage: "magnifyingglass",
                         description: Text("No apps match \"\(model.searchText)\".")
                     )
+                } else if filterOption != .all {
+                    ContentUnavailableView(
+                        "No Matching Apps",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        description: Text(filterOption.emptyDescription)
+                    )
                 } else {
                     ContentUnavailableView(
                         "No Apps",
@@ -222,6 +312,17 @@ struct ContentView: View {
                         description: Text("Iconkeeper only looks in the Applications folder and system app folders. This list may be empty while Spotlight is indexing.")
                     )
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func menuChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if selected {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
             }
         }
     }
