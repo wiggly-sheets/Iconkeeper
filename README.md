@@ -61,7 +61,7 @@ brew install --cask wiggly-sheets/homebrew-tap/iconkeeper
 
 ### Install manually
 
-1. Download `Iconkeeper-0.1.0.zip` from the latest release.
+1. Download `Iconkeeper-0.2.0.zip` from the latest release.
 2. Unzip it and move `Iconkeeper.app` to `/Applications`.
 3. Open Iconkeeper.
 

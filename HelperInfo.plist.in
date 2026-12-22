@@ -5,7 +5,7 @@
 <key>CFBundleName</key><string>Iconkeeper Helper</string>
 <key>CFBundleExecutable</key><string>IconkeeperHelper</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleVersion</key><string>__BUILD__</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
