@@ -3,7 +3,7 @@
 Iconkeeper has three processes and one shared library:
 
 1. **Iconkeeper.app** (SwiftUI): lists apps, shows the Pictogram-style preview, handles file picking/drop, browsing, profiles, settings, and menu commands. Owns model state and undo.
-2. **IconkeeperHelper** (login item): starts an ApplicationsScanner, compares each stored custom icon against the live app icon, and reapplies mismatches with direct `NSWorkspace.setIcon`. It never asks for authorization.
+2. **IconkeeperHelper** (login item): starts an ApplicationsScanner, compares each stored custom icon against the live app icon, and reapplies mismatches with direct `NSWorkspace.setIcon`. It also checks sealed app overrides after app changes, login, and IconServices index changes; when the privileged helper is installed, it reapplies missing, reverted, or stale overrides without prompting.
 3. **IconkeeperTool** (bundled CLI): applies or clears an icon with `NSWorkspace.setIcon`, and running as root installs prebuilt `.isdata` cache units into `/Library/Caches/com.apple.iconservices.store`.
 4. **IconServicesBridge** (Objective-C in IconkeeperKit): dlopens private IconServices and exposes digest lookup, store-unit UUID lookup, and warming.
 

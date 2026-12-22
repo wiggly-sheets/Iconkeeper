@@ -59,7 +59,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Text("The login helper runs at sign-in and reapplies custom icons after apps update, without Iconkeeper open. macOS may ask you to approve it in System Settings > General > Login Items & Extensions.")
+                Text("The login helper runs at sign-in and reapplies custom icons after apps update, without Iconkeeper open. Sealed system apps like Safari and Finder also need the Privileged Helper for automatic reapply. macOS may ask you to approve the login helper in System Settings > General > Login Items & Extensions.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Privileged Helper") {

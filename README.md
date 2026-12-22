@@ -77,7 +77,7 @@ Only run that command for apps from a source you trust.
 
 At first launch Iconkeeper asks to install its helper. You can install or remove it later from the Iconkeeper menu. If macOS asks for approval, allow it in System Settings > General > Login Items & Extensions.
 
-The optional privileged helper is separate. Install it from Settings > Install Privileged Helper to change root-owned apps on the Data volume without a password prompt each time. Safari and Finder live on the sealed system volume, so even root cannot change their bundle icon files directly.
+The optional privileged helper is separate. Install it from Settings > Install Privileged Helper to change root-owned apps on the Data volume without a password prompt each time, and to let the login helper automatically reapply sealed system app icons after updates or an IconServices cache reset. Safari and Finder live on the sealed system volume, so even root cannot change their bundle icon files directly.
 
 ---
 

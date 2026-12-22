@@ -28,9 +28,10 @@ rm -f "$build_log"
 bin="$scratch/$config/$name"
 helper_bin="$scratch/$config/$helper"
 [[ -x "$bin" && -x "$helper_bin" ]] || { echo "build failed: missing binary"; exit 1; }
-stale=$(find "$here/Sources" -name '*.swift' -newer "$bin" | head -1)
-if [[ -n "$stale" ]]; then
-  echo "build failed: binary is older than $stale"
+stale=$(find "$here/Sources/Iconkeeper" "$here/Sources/IconkeeperKit" "$here/Sources/IconServicesBridge" -name '*.swift' -newer "$bin" | head -1)
+helper_stale=$(find "$here/Sources/IconkeeperHelper" "$here/Sources/IconkeeperKit" "$here/Sources/IconServicesBridge" -name '*.swift' -newer "$helper_bin" | head -1)
+if [[ -n "$stale" || -n "$helper_stale" ]]; then
+  echo "build failed: binary is older than ${stale:-$helper_stale}"
   swift build -c $config --package-path "$here" --scratch-path "$scratch" 2>&1 | grep -E "error" | head -20
   exit 1
 fi

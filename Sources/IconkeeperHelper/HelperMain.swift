@@ -20,8 +20,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private var retryTask: Task<Void, Never>?
     private var appearanceTask: Task<Void, Never>?
     private var lastAppearanceSignature = ""
+    private var lastIndexModDate: Date?
     private var isReapplyingSealed = false
     private var pendingSealedReapply = false
+    private var pendingSealedForce = false
     private var reapplyState = IconApplier.ReapplyState()
 
     private func startWatcher() {
@@ -80,8 +82,12 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         scanner.onUpdate = { [weak self, store] apps in
             guard let self else { return }
             _ = store.renameStoredIcons(for: apps)
-            _ = IconApplier.reapplyStoredIcons(store: store, apps: apps, state: &self.reapplyState)
+            var state = self.reapplyState
+            _ = IconApplier.reapplyStoredIcons(store: store, apps: apps, state: &state)
+            self.reapplyState = state
+            if self.sealedOverrideNeedsReapply() { self.reapplySealedOverrides() }
         }
+        lastIndexModDate = IconServicesOverride.indexModificationDate()
         // Start watching before the initial scan so updates during startup are caught.
         startWatcher()
         scanner.start()
@@ -97,27 +103,49 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 let signature = IconServicesOverride.appearanceSignature()
                 if signature != self.lastAppearanceSignature {
                     self.lastAppearanceSignature = signature
-                    self.reapplySealedOverrides()
+                    self.reapplySealedOverrides(force: true)
+                } else {
+                    let mod = IconServicesOverride.indexModificationDate()
+                    if mod != self.lastIndexModDate {
+                        self.lastIndexModDate = mod
+                        if self.sealedOverrideNeedsReapply() { self.reapplySealedOverrides() }
+                    }
                 }
             }
         }
     }
 
-    private func reapplySealedOverrides() {
+    private func sealedOverrideNeedsReapply() -> Bool {
+        guard PrivilegedHelperInstaller.isInstalled else { return false }
+        let sealed = scanner.apps.filter { IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier) }
+        let broken = sealed.filter { !IconServicesOverride.isOverrideIntact(appPath: $0.path, bundleIdentifier: $0.bundleIdentifier) }
+        return !broken.isEmpty
+    }
+
+    private func reapplySealedOverrides(force: Bool = false) {
         if isReapplyingSealed {
             pendingSealedReapply = true
+            pendingSealedForce = pendingSealedForce || force
+            return
+        }
+        guard PrivilegedHelperInstaller.isInstalled else {
+            lastIndexModDate = IconServicesOverride.indexModificationDate()
             return
         }
         isReapplyingSealed = true
         defer {
+            lastIndexModDate = IconServicesOverride.indexModificationDate()
             isReapplyingSealed = false
             if pendingSealedReapply {
                 pendingSealedReapply = false
-                reapplySealedOverrides()
+                let force = pendingSealedForce
+                pendingSealedForce = false
+                reapplySealedOverrides(force: force)
             }
         }
         let targets = scanner.apps.filter {
             IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier)
+                && (force || !IconServicesOverride.isOverrideIntact(appPath: $0.path, bundleIdentifier: $0.bundleIdentifier))
         }
         guard !targets.isEmpty else { return }
         let adaptive = UserDefaults(suiteName: "com.zeb.iconkeeper")?

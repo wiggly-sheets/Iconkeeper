@@ -111,6 +111,69 @@ struct IconServicesOverrideTests {
         #expect(index.count == 2)
     }
 
+    private func makeIndex(digest: String, desc: String, unit: String, active: UInt32) -> Data {
+        let buckets = 4, rs = 172
+        var bytes = [UInt8](repeating: 0, count: 20 + buckets * 8 + rs)
+        func putU32(_ off: Int, _ v: UInt32) {
+            let p = withUnsafeBytes(of: v.littleEndian) { Array($0) }
+            for i in 0..<4 { bytes[off + i] = p[i] }
+        }
+        putU32(0, 11); putU32(4, 1); putU32(8, 1); putU32(12, UInt32(buckets)); putU32(16, UInt32(rs))
+        let base = 20 + buckets * 8
+        putU32(base + 0x00, 0); putU32(base + 0x04, UInt32(rs))
+        let d = IconServicesOverride.uuidBytes(digest)!
+        for i in 0..<16 { bytes[base + 0x08 + i] = d[i]; bytes[base + 0x24 + i] = d[i] }
+        putU32(base + 0x20, active)
+        let descBytes = IconServicesOverride.uuidBytes(desc)!
+        for i in 0..<16 { bytes[base + 0x50 + i] = descBytes[i] }
+        let unitBytes = IconServicesOverride.uuidBytes(unit)!
+        for i in 0..<16 { bytes[base + 0x60 + i] = unitBytes[i] }
+        return Data(bytes)
+    }
+
+    private func sampleEntry(digest: String, desc: String, original: String, applied: String?) -> IconServicesOverride.Entry {
+        .init(iconDigest: digest, descDigest: desc, min: 0, w: 0, h: 0, scale: 0,
+              originalUnit: original, offset: 0, appended: false, originalActive: 1, appliedUnit: applied)
+    }
+
+    @Test func overrideIntactCheckDetectsRevertAndMissingDigest() {
+        let digestA = "7580EAE9-EB17-0885-19CF-CFC57E38D0AB"
+        let digestB = "85CEAB70-F879-326D-A922-7315C612079A"
+        let desc = "658A1966-93E7-3384-B205-9C02FC2329D4"
+        let original = "FCB4127D-B9BD-3E95-9CF9-806E00816F0E"
+        let applied = "37E453E6-4017-3150-95EC-084856327ABA"
+        let entry = sampleEntry(digest: digestA, desc: desc, original: original, applied: applied)
+        let backup = IconServicesOverride.Backup(entries: [entry])
+
+        #expect(IconServicesOverride.isOverrideIntact(
+            backup: backup,
+            indexData: makeIndex(digest: digestA, desc: desc, unit: applied, active: 1),
+            digests: [digestA]
+        ))
+        #expect(!IconServicesOverride.isOverrideIntact(
+            backup: backup,
+            indexData: makeIndex(digest: digestA, desc: desc, unit: original, active: 1),
+            digests: [digestA]
+        ))
+        #expect(!IconServicesOverride.isOverrideIntact(
+            backup: backup,
+            indexData: makeIndex(digest: digestA, desc: desc, unit: applied, active: 0),
+            digests: [digestA]
+        ))
+        #expect(!IconServicesOverride.isOverrideIntact(
+            backup: backup,
+            indexData: makeIndex(digest: digestB, desc: desc, unit: applied, active: 1),
+            digests: [digestB]
+        ))
+
+        let legacy = sampleEntry(digest: digestA, desc: desc, original: original, applied: nil)
+        #expect(IconServicesOverride.isOverrideIntact(
+            backup: IconServicesOverride.Backup(entries: [legacy]),
+            indexData: makeIndex(digest: digestA, desc: desc, unit: applied, active: 1),
+            digests: [digestA]
+        ))
+    }
+
     @Test @MainActor func tintedVariantPreservesTransparency() throws {
         let w = 4
         let ctx = try #require(CGContext(data: nil, width: w, height: w, bitsPerComponent: 8, bytesPerRow: w * 4,
