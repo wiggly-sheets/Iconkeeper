@@ -29,13 +29,18 @@ final class AppModel {
     /// Bumped after icon store changes so SwiftUI re-reads stored icon files.
     private(set) var iconRevision = 0
     @ObservationIgnored private var appearanceMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var appearanceThemeObserver: NSObjectProtocol?
     @ObservationIgnored private var lastAppearanceSignature = ""
+    @ObservationIgnored private var lastSystemAppearance: IconAppearance = .light
     @ObservationIgnored private var isReapplyingSealedIcons = false
     @ObservationIgnored private var pendingSealedReapply = false
+    @ObservationIgnored private var pendingSealedForce = false
+    @ObservationIgnored private var didStartupReconcile = false
+    @ObservationIgnored private var failedSealedAttempts: [String: String] = [:]
     @ObservationIgnored private var watchedIndexModDate: Date?
     @ObservationIgnored private var appearanceWatchDeadline = Date.distantPast
-    @ObservationIgnored private var indexRetryCount = 0
     private static let appearanceMigrationKey = "iconServicesAppearanceMigratedIDsV4"
+    private static let helperRestartBuildKey = "helperRestartBuild"
     static let iconHistoryEnabledKey = "iconHistoryEnabled"
     var iconHistoryEnabled: Bool {
         didSet {
@@ -46,7 +51,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(adaptiveIconAppearance, forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey)
             if oldValue != adaptiveIconAppearance {
-                Task { _ = await self.reapplySealedIcons() }
+                Task { _ = await self.reapplySealedIcons(force: true) }
             }
         }
     }
@@ -57,6 +62,7 @@ final class AppModel {
         extraFolders = UserDefaults.standard.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
         scanner.extraDirectories = extraFolders
         refreshHelperStatus()
+        restartHelperIfBundleChanged()
         refreshPrivileged()
         refreshProfiles()
         scanner.onUpdate = { [weak self] apps in
@@ -71,50 +77,95 @@ final class AppModel {
                     && (self.store.hasCustomIcon(for: $0.bundleIdentifier) || self.store.hasDarkIcon(for: $0.bundleIdentifier))
                     && !migrated.contains($0.bundleIdentifier)
             }
-            if !pending.isEmpty {
-                Task { _ = await self.reapplySealedIcons(apps: pending, refresh: false) }
+            let runStartupVariants = !self.didStartupReconcile && !apps.isEmpty
+            if runStartupVariants { self.didStartupReconcile = true }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if runStartupVariants && self.helperStatus != .enabled {
+                    var failures: [String] = []
+                    if IconApplier.reapplyVariantIcons(store: self.store, apps: apps,
+                                                       privilegedToolPath: nil, failures: &failures) > 0 {
+                        self.iconRevision += 1
+                        IconApplier.refreshDockIconCache()
+                    }
+                    if !failures.isEmpty {
+                        self.errorMessage = "Could not switch icon(s) for \(failures.joined(separator: ", "))."
+                    }
+                }
+                _ = await self.reapplySealedIcons(apps: apps, refresh: pending.isEmpty, force: !pending.isEmpty)
             }
         }
         if helperStatus != .enabled, !UserDefaults.standard.bool(forKey: "helperPromptSeen") {
             showHelperPrompt = true
         }
-        lastAppearanceSignature = IconServicesOverride.appearanceSignature()
+        lastAppearanceSignature = IconServicesOverride.monitoredAppearanceSignature()
+        lastSystemAppearance = IconAppearance.current
         watchedIndexModDate = IconServicesOverride.indexModificationDate()
+        appearanceThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.handleAppearanceSignatureIfNeeded()
+            }
+        }
         appearanceMonitorTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
                 let now = Date()
-                let signature = IconServicesOverride.appearanceSignature()
-                if signature != self.lastAppearanceSignature {
-                    self.lastAppearanceSignature = signature
-                    self.appearanceWatchDeadline = now.addingTimeInterval(20)
-                    self.indexRetryCount = 0
-                    if IconApplier.reapplyVariantIcons(store: self.store, apps: self.scanner.apps) > 0 {
-                        self.iconRevision += 1
-                    }
-                    let ok = await self.reapplySealedIcons()
-                    self.watchedIndexModDate = IconServicesOverride.indexModificationDate()
-                    if !ok { self.watchedIndexModDate = nil }
+                if await self.handleAppearanceSignatureIfNeeded() {
+                    // Handled by appearance change or IconServices theme change.
                 } else if !self.isReapplyingSealedIcons,
                           now < self.appearanceWatchDeadline,
                           let mod = IconServicesOverride.indexModificationDate(),
                           mod != self.watchedIndexModDate {
                     let ok = await self.reapplySealedIcons()
                     self.watchedIndexModDate = IconServicesOverride.indexModificationDate() ?? mod
-                    if !ok {
-                        self.indexRetryCount += 1
-                        if self.indexRetryCount <= 5 {
-                            self.watchedIndexModDate = nil
-                        } else {
-                            self.appearanceWatchDeadline = .distantPast
-                        }
-                    } else {
-                        self.indexRetryCount = 0
-                    }
+                    if !ok { self.appearanceWatchDeadline = .distantPast }
                 }
             }
         }
+    }
+
+    @MainActor
+    private func handleAppearanceSignatureIfNeeded() async -> Bool {
+        let signature = IconServicesOverride.monitoredAppearanceSignature()
+        let appearance = IconAppearance.current
+        if appearance != lastSystemAppearance {
+            lastSystemAppearance = appearance
+            lastAppearanceSignature = signature
+            await reapplyForAppearanceChange()
+            return true
+        }
+        if signature != lastAppearanceSignature {
+            lastAppearanceSignature = signature
+            appearanceWatchDeadline = Date().addingTimeInterval(20)
+            let ok = await reapplySealedIcons()
+            watchedIndexModDate = IconServicesOverride.indexModificationDate()
+            if !ok { appearanceWatchDeadline = .distantPast }
+            return true
+        }
+        return false
+    }
+
+    @MainActor
+    private func reapplyForAppearanceChange() async {
+        appearanceWatchDeadline = Date().addingTimeInterval(20)
+        if helperStatus != .enabled {
+            var failures: [String] = []
+            if IconApplier.reapplyVariantIcons(store: store, apps: scanner.apps,
+                                               privilegedToolPath: nil, failures: &failures) > 0 {
+                iconRevision += 1
+                IconApplier.refreshDockIconCache()
+            }
+            if !failures.isEmpty {
+                errorMessage = "Could not switch icon(s) for \(failures.joined(separator: ", "))."
+            }
+        }
+        let ok = await reapplySealedIcons()
+        watchedIndexModDate = IconServicesOverride.indexModificationDate()
+        if !ok { appearanceWatchDeadline = .distantPast }
     }
 
     var filteredApps: [AppRecord] {
@@ -170,9 +221,10 @@ final class AppModel {
     }
 
     @discardableResult
-    func reapplySealedIcons(apps: [AppRecord]? = nil, refresh: Bool = true) async -> Bool {
+    func reapplySealedIcons(apps: [AppRecord]? = nil, refresh: Bool = true, force: Bool = false) async -> Bool {
         if isReapplyingSealedIcons {
             pendingSealedReapply = true
+            pendingSealedForce = pendingSealedForce || force
             return true
         }
         let targets = (apps ?? scanner.apps).filter {
@@ -185,12 +237,30 @@ final class AppModel {
             isReapplyingSealedIcons = false
             if pendingSealedReapply {
                 pendingSealedReapply = false
-                Task { _ = await self.reapplySealedIcons() }
+                let force = pendingSealedForce
+                pendingSealedForce = false
+                Task { _ = await self.reapplySealedIcons(force: force) }
             }
         }
         let appearance = IconAppearance.current
+        let attemptToken = "\(appearance.rawValue)|\(IconServicesOverride.indexModificationDate()?.timeIntervalSince1970 ?? -1)"
+        var indexLoaded = false
+        var mappedIndex: Data?
         let jobs = targets.compactMap { app -> SealedReapplyJob? in
             if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
+                if !force {
+                    if failedSealedAttempts[app.bundleIdentifier] == attemptToken { return nil }
+                    if !indexLoaded {
+                        indexLoaded = true
+                        mappedIndex = IconServicesOverride.mappedIndexData()
+                    }
+                    let hasVariant = store.hasDarkIcon(for: app.bundleIdentifier)
+                    let intact = IconServicesOverride.isOverrideIntact(
+                        appPath: app.path, bundleIdentifier: app.bundleIdentifier,
+                        appearance: hasVariant ? appearance : nil, indexData: mappedIndex
+                    )
+                    if intact { return nil }
+                }
                 return SealedReapplyJob(bundleIdentifier: app.bundleIdentifier, appPath: app.path,
                                         imageURL: store.storedURL(for: app.bundleIdentifier, appearance: appearance))
             }
@@ -201,8 +271,9 @@ final class AppModel {
         let adaptive = adaptiveIconAppearance
         let darkBundleIDs = Set(jobs.map(\.bundleIdentifier).filter { store.hasDarkIcon(for: $0) })
         let toolPath = privilegedToolPath
-        let (failures, attempted) = await Task.detached(priority: .userInitiated) {
+        let (failures, failedIDs, attempted) = await Task.detached(priority: .userInitiated) {
             var failures = 0
+            var failedIDs: [String] = []
             IconServicesOverride.suspendIconServicesAgent()
             defer { IconServicesOverride.resumeIconServicesAgent() }
             for job in jobs {
@@ -213,15 +284,25 @@ final class AppModel {
                         bundleIdentifier: job.bundleIdentifier,
                         privilegedToolPath: toolPath,
                         adaptive: adaptive && !darkBundleIDs.contains(job.bundleIdentifier),
-                        manageAgent: false
+                        manageAgent: false,
+                        appearance: appearance
                     )
                 } else {
                     ok = IconServicesOverride.restore(bundleIdentifier: job.bundleIdentifier, privilegedToolPath: toolPath)
                 }
-                if !ok { failures += 1 }
+                if !ok {
+                    failures += 1
+                    failedIDs.append(job.bundleIdentifier)
+                }
             }
-            return (failures, jobs.map(\.bundleIdentifier))
+            return (failures, failedIDs, jobs.map(\.bundleIdentifier))
         }.value
+        for id in attempted where !failedIDs.contains(id) {
+            failedSealedAttempts.removeValue(forKey: id)
+        }
+        for id in failedIDs {
+            failedSealedAttempts[id] = attemptToken
+        }
         var migrated = Set(UserDefaults.standard.stringArray(forKey: Self.appearanceMigrationKey) ?? [])
         migrated.formUnion(attempted)
         // Record the attempt even on failure so a cancelled prompt is not
@@ -229,10 +310,11 @@ final class AppModel {
         UserDefaults.standard.set(Array(migrated).sorted(), forKey: Self.appearanceMigrationKey)
         if refresh { scanner.requestRefresh() }
         iconRevision += 1
+        watchedIndexModDate = IconServicesOverride.indexModificationDate()
         if failures == 0 {
             appearanceWatchDeadline = Date().addingTimeInterval(20)
-            watchedIndexModDate = IconServicesOverride.indexModificationDate()
         } else {
+            appearanceWatchDeadline = .distantPast
             errorMessage = "Could not reapply \(failures) icon(s)."
         }
         return failures == 0
@@ -258,6 +340,24 @@ final class AppModel {
             refreshPrivileged()
         } else {
             errorMessage = "Privileged helper install failed or verification mismatch."
+        }
+    }
+
+    /// Restart the login helper after an app update so it runs the new binary.
+    private func restartHelperIfBundleChanged() {
+        guard helperStatus == .enabled,
+              let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
+              !build.isEmpty,
+              UserDefaults.standard.string(forKey: Self.helperRestartBuildKey) != build else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["kickstart", "-k", "gui/\(getuid())/com.zeb.iconkeeper.helper"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return }
+        process.waitUntilExit()
+        if process.terminationStatus == 0 {
+            UserDefaults.standard.set(build, forKey: Self.helperRestartBuildKey)
         }
     }
 
@@ -293,6 +393,62 @@ final class AppModel {
         }
     }
 
+    private struct IconSnapshot: Sendable {
+        let lightData: Data?
+        let lightExtension: String?
+        let darkData: Data?
+        let darkExtension: String?
+        var isEmpty: Bool { lightData == nil && darkData == nil }
+    }
+
+    private func snapshot(for app: AppRecord) -> IconSnapshot {
+        let lightPresent = store.hasCustomIcon(for: app.bundleIdentifier)
+        let darkPresent = store.hasDarkIcon(for: app.bundleIdentifier)
+        return IconSnapshot(
+            lightData: lightPresent ? store.data(for: app.bundleIdentifier) : nil,
+            lightExtension: lightPresent ? store.storedURL(for: app.bundleIdentifier).pathExtension : nil,
+            darkData: darkPresent ? store.darkData(for: app.bundleIdentifier) : nil,
+            darkExtension: darkPresent ? store.storedURL(for: app.bundleIdentifier, appearance: .dark).pathExtension : nil
+        )
+    }
+
+    @discardableResult
+    private func restoreSnapshot(_ snapshot: IconSnapshot, for app: AppRecord) -> Bool {
+        let appearance = IconAppearance.current
+        let desiredData = appearance == .dark ? (snapshot.darkData ?? snapshot.lightData) : snapshot.lightData
+        if let desiredData {
+            let ext = (appearance == .dark ? (snapshot.darkExtension ?? snapshot.lightExtension) : snapshot.lightExtension) ?? "png"
+            let temp = FileManager.default.temporaryDirectory
+                .appending(path: "iconkeeper-undo-\(UUID().uuidString).\(ext)")
+            guard (try? desiredData.write(to: temp)) != nil else { return false }
+            defer { try? FileManager.default.removeItem(at: temp) }
+            guard applyLive(app: app, imageURL: temp, desiredHasDark: snapshot.darkData != nil) else { return false }
+        } else {
+            guard clearLive(app: app) else { return false }
+        }
+        do {
+            if snapshot.lightData == nil && snapshot.darkData == nil {
+                try store.clearIcon(for: app.bundleIdentifier)
+            } else {
+                if let lightData = snapshot.lightData {
+                    try store.storeIcon(data: lightData, for: app.bundleIdentifier, displayName: app.name,
+                                        fileExtension: snapshot.lightExtension)
+                } else {
+                    try store.clearLightIcon(for: app.bundleIdentifier)
+                }
+                if let darkData = snapshot.darkData {
+                    try store.storeDarkIcon(data: darkData, for: app.bundleIdentifier, displayName: app.name,
+                                            fileExtension: snapshot.darkExtension)
+                } else {
+                    try store.clearDarkIcon(for: app.bundleIdentifier)
+                }
+            }
+        } catch {
+            return false
+        }
+        return true
+    }
+
     func applyIcon(at url: URL, to app: AppRecord) {
         let preparedURL: URL
         do {
@@ -302,21 +458,28 @@ final class AppModel {
             return
         }
         let sealed = IconApplier.isSealedSystemApp(app.path)
-        let previous = store.data(for: app.bundleIdentifier)
+        let previousSnapshot = snapshot(for: app)
         guard let newData = try? Data(contentsOf: preparedURL) else {
             errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
             return
         }
         if applyTransition(app: app, storedData: newData, sourceURL: preparedURL) {
-            registerUndo(app: app, previous: previous, current: newData)
-            recordHistory(previous, for: app)
-            recordHistory(newData, for: app, fileExtension: preparedURL.pathExtension)
+            var liveOK = true
             if IconAppearance.current == .dark, store.hasDarkIcon(for: app.bundleIdentifier) {
-                _ = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier, appearance: .dark))
+                liveOK = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier, appearance: .dark),
+                                   desiredHasDark: true)
             }
-            scanner.requestRefresh()
+            if liveOK {
+                registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+                recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+                recordHistory(newData, for: app, fileExtension: preparedURL.pathExtension)
+                scanner.requestRefresh()
+            } else {
+                _ = restoreSnapshot(previousSnapshot, for: app)
+                errorMessage = "Could not apply the dark mode icon for \(app.name)."
+            }
         } else {
-            _ = applyTransition(app: app, storedData: previous, sourceURL: nil, preserveDark: previous == nil)
+            _ = restoreSnapshot(previousSnapshot, for: app)
             errorMessage = sealed
                 ? "Could not override \(app.name) through the macOS IconServices cache."
                 : "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
@@ -325,14 +488,18 @@ final class AppModel {
         refreshMenuState()
     }
 
-    /// Applies the stored dark variant for apps that have one. Used when the
-    /// user picks or removes a dark icon while the system is in dark mode.
-    private func applyLive(app: AppRecord, imageURL: URL, allowPrompt: Bool = true) -> Bool {
+    /// Applies the stored icon variant live. Used when the user picks or removes
+    /// a dark icon while the system is in dark mode.
+    private func applyLive(app: AppRecord, imageURL: URL, allowPrompt: Bool = true,
+                           desiredHasDark: Bool? = nil, appearance: IconAppearance? = nil) -> Bool {
+        let targetAppearance = appearance ?? IconAppearance.current
         if IconApplier.isSealedSystemApp(app.path) {
+            let hasDark = desiredHasDark ?? store.hasDarkIcon(for: app.bundleIdentifier)
             return IconServicesOverride.apply(
                 imageURL: imageURL, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier,
                 privilegedToolPath: allowPrompt ? privilegedToolPath : nil,
-                adaptive: adaptiveIconAppearance && !store.hasDarkIcon(for: app.bundleIdentifier)
+                adaptive: adaptiveIconAppearance && !hasDark,
+                appearance: targetAppearance
             )
         }
         return IconApplier.apply(imageURL: imageURL, toAppPath: app.path, privilegedToolPath: allowPrompt ? privilegedToolPath : nil)
@@ -350,8 +517,7 @@ final class AppModel {
             errorMessage = "Could not read the selected dark mode icon."
             return
         }
-        let previous = store.darkData(for: app.bundleIdentifier)
-        let previousExtension = previous == nil ? nil : store.storedURL(for: app.bundleIdentifier, appearance: .dark).pathExtension
+        let previousSnapshot = snapshot(for: app)
         do {
             try store.storeDarkIcon(data: newData, for: app.bundleIdentifier, displayName: app.name,
                                      fileExtension: preparedURL.pathExtension)
@@ -361,10 +527,10 @@ final class AppModel {
         }
         if IconAppearance.current == .dark {
             let darkURL = store.storedURL(for: app.bundleIdentifier, appearance: .dark)
-            if !applyLive(app: app, imageURL: darkURL) {
-                if let previous {
+            if !applyLive(app: app, imageURL: darkURL, desiredHasDark: true) {
+                if let previous = previousSnapshot.darkData {
                     try? store.storeDarkIcon(data: previous, for: app.bundleIdentifier, displayName: app.name,
-                                              fileExtension: previousExtension)
+                                              fileExtension: previousSnapshot.darkExtension)
                 } else {
                     try? store.clearDarkIcon(for: app.bundleIdentifier)
                 }
@@ -373,6 +539,10 @@ final class AppModel {
                 return
             }
         }
+        registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+        recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                      fileExtension: previousSnapshot.darkExtension)
+        recordHistory(newData, for: app, appearance: .dark, fileExtension: preparedURL.pathExtension)
         scanner.requestRefresh()
         iconRevision += 1
         refreshMenuState()
@@ -380,10 +550,12 @@ final class AppModel {
 
     func removeDarkIcon(for app: AppRecord) {
         guard store.hasDarkIcon(for: app.bundleIdentifier) else { return }
+        let previousSnapshot = snapshot(for: app)
         if IconAppearance.current == .dark {
             let restored: Bool
             if store.hasCustomIcon(for: app.bundleIdentifier) {
-                restored = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier))
+                restored = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier),
+                                     desiredHasDark: false, appearance: .dark)
             } else {
                 restored = clearLive(app: app)
             }
@@ -398,6 +570,9 @@ final class AppModel {
             errorMessage = error.localizedDescription
             return
         }
+        registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+        recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                      fileExtension: previousSnapshot.darkExtension)
         scanner.requestRefresh()
         iconRevision += 1
         refreshMenuState()
@@ -432,7 +607,7 @@ final class AppModel {
             restoreOriginalIcon(app: app)
             return
         }
-        let previous = store.data(for: app.bundleIdentifier)
+        let previousSnapshot = snapshot(for: app)
         if IconAppearance.current == .light {
             guard clearLive(app: app) else {
                 errorMessage = "Could not restore the original icon for \(app.name)."
@@ -445,39 +620,43 @@ final class AppModel {
             errorMessage = error.localizedDescription
             return
         }
-        registerUndo(app: app, previous: previous, current: nil)
-        recordHistory(previous, for: app)
+        registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+        recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
         scanner.requestRefresh()
         iconRevision += 1
         refreshMenuState()
     }
 
     func restoreOriginalIcon(app: AppRecord) {
-        let previous = store.data(for: app.bundleIdentifier)
+        let previousSnapshot = snapshot(for: app)
         if applyTransition(app: app, storedData: nil, sourceURL: nil) {
-            registerUndo(app: app, previous: previous, current: nil)
-            recordHistory(previous, for: app)
+            registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+            recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+            recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                          fileExtension: previousSnapshot.darkExtension)
             scanner.requestRefresh()
         } else {
-            _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
+            _ = restoreSnapshot(previousSnapshot, for: app)
             errorMessage = "Could not restore the original icon for \(app.name)."
         }
         iconRevision += 1
         refreshMenuState()
     }
 
-    private func applyTransition(app: AppRecord, storedData: Data?, sourceURL: URL?, preserveDark: Bool = false) -> Bool {
+    private func applyTransition(app: AppRecord, storedData: Data?, sourceURL: URL?, preserveDark: Bool = false,
+                                 resultHasDark: Bool? = nil) -> Bool {
         if IconApplier.isSealedSystemApp(app.path) {
             if let storedData {
                 let applied: Bool
-                let adaptive = adaptiveIconAppearance && !store.hasDarkIcon(for: app.bundleIdentifier)
+                let hasDark = resultHasDark ?? store.hasDarkIcon(for: app.bundleIdentifier)
+                let adaptive = adaptiveIconAppearance && !hasDark
                 if let sourceURL {
-                    applied = IconServicesOverride.apply(imageURL: sourceURL, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath, adaptive: adaptive)
+                    applied = IconServicesOverride.apply(imageURL: sourceURL, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath, adaptive: adaptive, appearance: IconAppearance.current)
                 } else {
                     let temp = FileManager.default.temporaryDirectory
                         .appending(path: "iconkeeper-undo-\(UUID().uuidString)")
                     guard (try? storedData.write(to: temp)) != nil else { return false }
-                    applied = IconServicesOverride.apply(imageURL: temp, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath, adaptive: adaptive)
+                    applied = IconServicesOverride.apply(imageURL: temp, toAppPath: app.path, bundleIdentifier: app.bundleIdentifier, privilegedToolPath: privilegedToolPath, adaptive: adaptive, appearance: IconAppearance.current)
                     try? FileManager.default.removeItem(at: temp)
                 }
                 guard applied else { return false }
@@ -518,14 +697,16 @@ final class AppModel {
         return true
     }
 
-    private func recordHistory(_ data: Data?, for app: AppRecord, fileExtension: String? = nil) {
+    private func recordHistory(_ data: Data?, for app: AppRecord, appearance: IconAppearance = .light,
+                               fileExtension: String? = nil) {
         guard iconHistoryEnabled, let data else { return }
-        try? historyStore.record(data: data, for: app.bundleIdentifier, fileExtension: fileExtension)
+        try? historyStore.record(data: data, for: app.bundleIdentifier, fileExtension: fileExtension,
+                                 appearance: appearance)
     }
 
-    func historyEntries(for app: AppRecord) -> [IconHistoryEntry] {
+    func historyEntries(for app: AppRecord, appearance: IconAppearance = .light) -> [IconHistoryEntry] {
         _ = iconRevision
-        return historyStore.entries(for: app.bundleIdentifier)
+        return historyStore.entries(for: app.bundleIdentifier, appearance: appearance)
     }
 
     var hasIconHistory: Bool {
@@ -542,20 +723,59 @@ final class AppModel {
         }
     }
 
-    func reapplyHistoryIcon(_ entry: IconHistoryEntry, for app: AppRecord) {
+    func reapplyHistoryIcon(_ entry: IconHistoryEntry, for app: AppRecord, appearance: IconAppearance = .light) {
         guard let data = try? Data(contentsOf: entry.url) else {
             errorMessage = "Could not read the cached icon."
             return
         }
-        let previous = store.data(for: app.bundleIdentifier)
-        if applyTransition(app: app, storedData: data, sourceURL: entry.url) {
-            if IconAppearance.current == .dark, store.hasDarkIcon(for: app.bundleIdentifier) {
-                _ = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier, appearance: .dark))
+        if appearance == .dark {
+            let previousSnapshot = snapshot(for: app)
+            do {
+                try store.storeDarkIcon(data: data, for: app.bundleIdentifier, displayName: app.name,
+                                         fileExtension: entry.url.pathExtension)
+            } catch {
+                errorMessage = error.localizedDescription
+                return
             }
-            registerUndo(app: app, previous: previous, current: data)
-            recordHistory(previous, for: app)
-            recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
+            if IconAppearance.current == .dark {
+                let darkURL = store.storedURL(for: app.bundleIdentifier, appearance: .dark)
+                if !applyLive(app: app, imageURL: darkURL, desiredHasDark: true) {
+                    if let previous = previousSnapshot.darkData {
+                        try? store.storeDarkIcon(data: previous, for: app.bundleIdentifier, displayName: app.name,
+                                                  fileExtension: previousSnapshot.darkExtension)
+                    } else {
+                        try? store.clearDarkIcon(for: app.bundleIdentifier)
+                    }
+                    errorMessage = "Could not apply the dark mode icon for \(app.name)."
+                    iconRevision += 1
+                    return
+                }
+            }
+            registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+            recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                          fileExtension: previousSnapshot.darkExtension)
+            recordHistory(data, for: app, appearance: .dark, fileExtension: entry.url.pathExtension)
             scanner.requestRefresh()
+            iconRevision += 1
+            refreshMenuState()
+            return
+        }
+        let previousSnapshot = snapshot(for: app)
+        if applyTransition(app: app, storedData: data, sourceURL: entry.url) {
+            var liveOK = true
+            if IconAppearance.current == .dark, store.hasDarkIcon(for: app.bundleIdentifier) {
+                liveOK = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier, appearance: .dark),
+                                   desiredHasDark: true)
+            }
+            if liveOK {
+                registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+                recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+                recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
+                scanner.requestRefresh()
+            } else {
+                _ = restoreSnapshot(previousSnapshot, for: app)
+                errorMessage = "Could not apply the dark mode icon for \(app.name)."
+            }
         } else {
             errorMessage = IconApplier.isSealedSystemApp(app.path)
                 ? "Could not override \(app.name) through the macOS IconServices cache."
@@ -574,8 +794,18 @@ final class AppModel {
         return NSWorkspace.shared.icon(forFile: app.path)
     }
 
-    func exportIcon(for app: AppRecord, format: IconExportFormat, to url: URL) {
-        guard let image = currentIconImage(for: app) else {
+    func exportIcon(for app: AppRecord, appearance: IconAppearance? = nil, format: IconExportFormat, to url: URL) {
+        let image: NSImage?
+        if let appearance, store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
+            image = NSImage(contentsOf: store.storedURL(for: app.bundleIdentifier, appearance: appearance))
+        } else if store.hasCustomIcon(for: app.bundleIdentifier) {
+            image = NSImage(contentsOf: store.storedURL(for: app.bundleIdentifier))
+        } else if store.hasDarkIcon(for: app.bundleIdentifier) {
+            image = NSImage(contentsOf: store.storedURL(for: app.bundleIdentifier, appearance: .dark))
+        } else {
+            image = currentIconImage(for: app)
+        }
+        guard let image else {
             errorMessage = "Could not read the current icon for \(app.name)."
             return
         }
@@ -586,19 +816,29 @@ final class AppModel {
         }
     }
 
-    private func registerUndo(app: AppRecord, previous: Data?, current: Data?) {
+    func exportHistoryIcon(_ entry: IconHistoryEntry, format: IconExportFormat, to url: URL) {
+        guard let image = NSImage(contentsOf: entry.url) else {
+            errorMessage = "Could not read the cached icon."
+            return
+        }
+        do {
+            try IconExporter.export(image: image, as: format, to: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func registerUndo(app: AppRecord, previous: IconSnapshot, current: IconSnapshot) {
         guard let undoManager = NSApp.mainWindow?.undoManager else { return }
-        undoManager.setActionName(current == nil ? "Restore Original Icon" : "Apply Custom Icon")
+        undoManager.setActionName(current.isEmpty ? "Restore Original Icon" : "Apply Custom Icon")
         undoManager.registerUndo(withTarget: self) { target in
             let model = target
             MainActor.assumeIsolated {
-                if model.applyTransition(app: app, storedData: previous, sourceURL: nil, preserveDark: previous == nil) {
-                    if IconAppearance.current == .dark, model.store.hasDarkIcon(for: app.bundleIdentifier) {
-                        _ = model.applyLive(app: app, imageURL: model.store.storedURL(for: app.bundleIdentifier, appearance: .dark))
-                    }
+                if model.restoreSnapshot(previous, for: app) {
                     model.registerUndo(app: app, previous: current, current: previous)
                 }
                 model.scanner.requestRefresh()
+                model.iconRevision += 1
                 model.refreshMenuState()
             }
         }
@@ -695,10 +935,12 @@ final class AppModel {
                 try? store.clearIcon(for: bundleId)
                 continue
             }
-            let previous = store.data(for: bundleId)
+            let previousSnapshot = snapshot(for: app)
             let ok = applyTransition(app: app, storedData: nil, sourceURL: nil)
             if ok {
-                recordHistory(previous, for: app)
+                recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+                recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                              fileExtension: previousSnapshot.darkExtension)
             } else {
                 failures += 1
             }
@@ -713,19 +955,33 @@ final class AppModel {
                     failures += 1
                     continue
                 }
-                let previous = store.data(for: app.bundleIdentifier)
-                if applyTransition(app: app, storedData: data, sourceURL: lightURL) {
-                    recordHistory(previous, for: app)
+                var darkPayload: (data: Data, ext: String)?
+                if let darkURL = darkById[bundleId] {
+                    guard let darkData = try? Data(contentsOf: darkURL) else {
+                        failures += 1
+                        continue
+                    }
+                    darkPayload = (darkData, darkURL.pathExtension)
+                }
+                let previousSnapshot = snapshot(for: app)
+                if applyTransition(app: app, storedData: data, sourceURL: lightURL,
+                                   resultHasDark: darkPayload != nil) {
+                    recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
                     recordHistory(data, for: app, fileExtension: lightURL.pathExtension)
-                    if let darkURL = darkById[bundleId], let darkData = try? Data(contentsOf: darkURL) {
+                    if let darkPayload {
                         do {
-                            try store.storeDarkIcon(data: darkData, for: app.bundleIdentifier, displayName: app.name,
-                                                     fileExtension: darkURL.pathExtension)
+                            try store.storeDarkIcon(data: darkPayload.data, for: app.bundleIdentifier, displayName: app.name,
+                                                     fileExtension: darkPayload.ext)
+                            recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                                          fileExtension: previousSnapshot.darkExtension)
+                            recordHistory(darkPayload.data, for: app, appearance: .dark, fileExtension: darkPayload.ext)
                         } catch {
                             failures += 1
                         }
                     } else {
                         try? store.clearDarkIcon(for: app.bundleIdentifier)
+                        recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                                      fileExtension: previousSnapshot.darkExtension)
                     }
                 } else {
                     failures += 1
@@ -735,17 +991,20 @@ final class AppModel {
                     failures += 1
                     continue
                 }
+                let previousSnapshot = snapshot(for: app)
                 if store.hasCustomIcon(for: app.bundleIdentifier) {
-                    let previous = store.data(for: app.bundleIdentifier)
                     guard applyTransition(app: app, storedData: nil, sourceURL: nil) else {
                         failures += 1
                         continue
                     }
-                    recordHistory(previous, for: app)
                 }
                 do {
                     try store.storeDarkIcon(data: darkData, for: app.bundleIdentifier, displayName: app.name,
                                              fileExtension: darkURL.pathExtension)
+                    recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+                    recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                                  fileExtension: previousSnapshot.darkExtension)
+                    recordHistory(darkData, for: app, appearance: .dark, fileExtension: darkURL.pathExtension)
                 } catch {
                     failures += 1
                 }
@@ -755,7 +1014,10 @@ final class AppModel {
             for bundleId in darkById.keys {
                 guard let app = scanner.apps.first(where: { $0.bundleIdentifier == bundleId }),
                       store.hasDarkIcon(for: bundleId) else { continue }
-                _ = applyLive(app: app, imageURL: store.storedURL(for: bundleId, appearance: .dark))
+                if !applyLive(app: app, imageURL: store.storedURL(for: bundleId, appearance: .dark),
+                              desiredHasDark: true) {
+                    failures += 1
+                }
             }
         }
         scanner.requestRefresh()
@@ -768,6 +1030,21 @@ final class AppModel {
             }
             errorMessage = text
         }
+    }
+
+    func reapplyAllIcons() async -> Bool {
+        var failures: [String] = []
+        if IconApplier.reapplyVariantIcons(store: store, apps: scanner.apps,
+                                           privilegedToolPath: privilegedToolPath, failures: &failures) > 0 {
+            iconRevision += 1
+            IconApplier.refreshDockIconCache()
+        }
+        let ok = await reapplySealedIcons(force: true)
+        if !failures.isEmpty {
+            errorMessage = "Could not switch icon(s) for \(failures.joined(separator: ", "))."
+            return false
+        }
+        return ok
     }
 
     func refreshMenuState() {

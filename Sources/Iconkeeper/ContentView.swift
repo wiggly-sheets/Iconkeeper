@@ -19,6 +19,12 @@ private enum AppSort: String {
     case name, customFirst, recentlyChanged
 }
 
+private struct PendingExport: Identifiable {
+    let app: AppRecord
+    let format: IconExportFormat
+    var id: String { "\(app.path)|\(format.rawValue)" }
+}
+
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var dropTargeted = false
@@ -29,6 +35,7 @@ struct ContentView: View {
     @State private var overwriteProfileName: String?
     @State private var overwriteImportURL: URL?
     @State private var overwriteImportName: String?
+    @State private var pendingExport: PendingExport?
     @State private var newProfileName = ""
     @FocusState private var newProfileFocused
     @SceneStorage("selectionPath") private var savedSelection: String?
@@ -100,6 +107,28 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { model.restoreChoiceApp = nil }
         } message: {
             Text("This app has both a custom light and dark icon. Choose which ones to restore to the original.")
+        }
+        .confirmationDialog(
+            "Export Icon?",
+            isPresented: Binding(get: { pendingExport != nil }, set: { if !$0 { pendingExport = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingExport
+        ) { request in
+            Button("Export Light Icon") {
+                pendingExport = nil
+                exportSingle(for: request.app, format: request.format, appearance: .light, namedForVariant: true)
+            }
+            Button("Export Dark Icon") {
+                pendingExport = nil
+                exportSingle(for: request.app, format: request.format, appearance: .dark, namedForVariant: true)
+            }
+            Button("Export Both Icons…") {
+                pendingExport = nil
+                exportBoth(for: request.app, format: request.format)
+            }
+            Button("Cancel", role: .cancel) { pendingExport = nil }
+        } message: { _ in
+            Text("This app has both a light and dark icon. Choose which to export.")
         }
         .confirmationDialog(
             "Apply Profile?",
@@ -367,47 +396,53 @@ struct ContentView: View {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
             let hasDark = model.store.hasDarkIcon(for: app.bundleIdentifier)
             let hasAnyCustom = hasCustom || hasDark
-            let history = model.historyEntries(for: app)
+            let lightHistory = model.historyEntries(for: app, appearance: .light)
+            let darkHistory = model.historyEntries(for: app, appearance: .dark)
             ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(app.name).font(.title2)
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 24) {
-                        previewBox(app: app, boxSize: 380, iconSize: 300)
-                        actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark, buttonMinWidth: 160)
-                            .frame(width: 360)
+                if hasDark {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 24) {
+                            previewColumn(app: app, appearance: .light, title: "Light", boxSize: 280, iconSize: 220,
+                                          largeSize: 180, midSize: 92)
+                            previewColumn(app: app, appearance: .dark, title: "Dark", boxSize: 280, iconSize: 220,
+                                          largeSize: 180, midSize: 92)
+                            actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark,
+                                        buttonMinWidth: 160, showStrip: false)
+                                .frame(width: 360)
+                        }
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack(alignment: .top, spacing: 14) {
+                                previewColumnBelow(app: app, appearance: .light, title: "Light", boxSize: 280, iconSize: 220)
+                                previewColumnBelow(app: app, appearance: .dark, title: "Dark", boxSize: 280, iconSize: 220)
+                            }
+                            actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark,
+                                        buttonMinWidth: 180, showStrip: false)
+                        }
                     }
-                    HStack(alignment: .top, spacing: 16) {
-                        previewBox(app: app, boxSize: 280, iconSize: 220)
-                        actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark, buttonMinWidth: 300)
-                            .frame(width: 300)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 24) {
+                            previewBox(app: app, boxSize: 380, iconSize: 300, appearance: .light)
+                            actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark, buttonMinWidth: 160)
+                                .frame(width: 360)
+                        }
+                        HStack(alignment: .top, spacing: 16) {
+                            previewBox(app: app, boxSize: 280, iconSize: 220, appearance: .light)
+                            actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark, buttonMinWidth: 300)
+                                .frame(width: 300)
+                        }
                     }
                 }
-                if !history.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+                if !lightHistory.isEmpty || !darkHistory.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Recent Icons").font(.subheadline).foregroundStyle(.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(history) { entry in
-                                    Button {
-                                        model.reapplyHistoryIcon(entry, for: app)
-                                    } label: {
-                                        Group {
-                                            if let image = NSImage(contentsOf: entry.url) {
-                                                Image(nsImage: image).resizable().scaledToFit()
-                                            } else {
-                                                Image(systemName: "photo")
-                                            }
-                                        }
-                                        .frame(width: 44, height: 44)
-                                        .padding(4)
-                                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Reapply icon from \(entry.date.formatted(date: .abbreviated, time: .shortened))")
-                                }
-                            }
-                            .padding(.vertical, 1)
+                        if !lightHistory.isEmpty {
+                            historyRow(title: "Light", entries: lightHistory, app: app, appearance: .light)
+                        }
+                        if !darkHistory.isEmpty {
+                            historyRow(title: "Dark", entries: darkHistory, app: app, appearance: .dark)
                         }
                     }
                 }
@@ -443,19 +478,126 @@ struct ContentView: View {
         }
     }
 
-    private func actionPanel(app: AppRecord, hasAnyCustom: Bool, hasDark: Bool, buttonMinWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .bottom, spacing: 20) {
-                iconView(app: app, size: 180)
-                VStack(alignment: .leading, spacing: 16) {
-                    iconView(app: app, size: 92)
-                    HStack(alignment: .bottom, spacing: 12) {
-                        iconView(app: app, size: 24)
-                        iconView(app: app, size: 16)
+    private func previewColumn(app: AppRecord, appearance: IconAppearance, title: String,
+                               boxSize: CGFloat, iconSize: CGFloat,
+                               largeSize: CGFloat, midSize: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            HStack(alignment: .center, spacing: 12) {
+                previewBox(app: app, boxSize: boxSize, iconSize: iconSize, appearance: appearance)
+                VStack(alignment: .center, spacing: 8) {
+                    iconView(app: app, size: largeSize, appearance: appearance)
+                    iconView(app: app, size: midSize, appearance: appearance)
+                    HStack(alignment: .bottom, spacing: 8) {
+                        iconView(app: app, size: 24, appearance: appearance)
+                        iconView(app: app, size: 16, appearance: appearance)
                     }
                 }
             }
+        }
+    }
+
+    private func previewColumnBelow(app: AppRecord, appearance: IconAppearance, title: String,
+                                    boxSize: CGFloat, iconSize: CGFloat) -> some View {
+        VStack(alignment: .center, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: boxSize, alignment: .leading)
+            previewBox(app: app, boxSize: boxSize, iconSize: iconSize, appearance: appearance)
+            iconView(app: app, size: 160, appearance: appearance)
+            iconView(app: app, size: 80, appearance: appearance)
+            HStack(alignment: .bottom, spacing: 8) {
+                iconView(app: app, size: 24, appearance: appearance)
+                iconView(app: app, size: 16, appearance: appearance)
+            }
+        }
+    }
+
+    private func historyRow(title: String, entries: [IconHistoryEntry], app: AppRecord,
+                            appearance: IconAppearance) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary).frame(width: 34, alignment: .leading)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(entries) { entry in
+                        historyButton(entry, for: app, appearance: appearance)
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+        }
+    }
+
+    private func historyButton(_ entry: IconHistoryEntry, for app: AppRecord,
+                               appearance: IconAppearance) -> some View {
+        Button {
+            model.reapplyHistoryIcon(entry, for: app, appearance: appearance)
+        } label: {
+            Group {
+                if let image = NSImage(contentsOf: entry.url) {
+                    Image(nsImage: image).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "photo")
+                }
+            }
+            .frame(width: 44, height: 44)
+            .padding(4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+        }
+        .buttonStyle(.plain)
+        .help("Apply this \(appearance == .dark ? "dark" : "light") icon")
+        .contextMenu {
+            Button("Apply to Light Icon") { model.reapplyHistoryIcon(entry, for: app, appearance: .light) }
+            Button("Apply to Dark Icon") { model.reapplyHistoryIcon(entry, for: app, appearance: .dark) }
             Divider()
+            Menu("Export Icon As") { historyExportButtons(for: app, entry: entry, appearance: appearance) }
+        }
+    }
+
+    @ViewBuilder
+    private func historyExportButtons(for app: AppRecord, entry: IconHistoryEntry,
+                                      appearance: IconAppearance) -> some View {
+        ForEach(IconExportFormat.allCases) { format in
+            Button("\(format.displayName) (.\(format.fileExtension))…") {
+                exportHistoryIcon(entry, for: app, appearance: appearance, format: format)
+            }
+        }
+    }
+
+    private func exportHistoryIcon(_ entry: IconHistoryEntry, for app: AppRecord,
+                                   appearance: IconAppearance, format: IconExportFormat) {
+        let panel = NSSavePanel()
+        panel.title = "Export \(appearance == .dark ? "Dark" : "Light") Icon for \(app.name)"
+        let suffix = appearance == .dark ? " Dark" : " Light"
+        panel.nameFieldStringValue = "\(app.name)\(suffix).\(format.fileExtension)"
+        panel.allowedContentTypes = [format.contentType]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            model.exportHistoryIcon(entry, format: format, to: url)
+        }
+    }
+
+    private func sizeStrip(app: AppRecord, appearance: IconAppearance) -> some View {
+        HStack(alignment: .bottom, spacing: 16) {
+            iconView(app: app, size: 180, appearance: appearance)
+            VStack(alignment: .leading, spacing: 16) {
+                iconView(app: app, size: 92, appearance: appearance)
+                HStack(alignment: .bottom, spacing: 12) {
+                    iconView(app: app, size: 24, appearance: appearance)
+                    iconView(app: app, size: 16, appearance: appearance)
+                }
+            }
+        }
+    }
+
+    private func actionPanel(app: AppRecord, hasAnyCustom: Bool, hasDark: Bool,
+                             buttonMinWidth: CGFloat, showStrip: Bool = true) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if showStrip {
+                sizeStrip(app: app, appearance: .light)
+                Divider()
+            }
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: buttonMinWidth), spacing: 10)],
                 alignment: .leading,
@@ -484,18 +626,10 @@ struct ContentView: View {
                 }
             }
             if hasAnyCustom {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        if hasDark,
-                           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier, appearance: .dark)) {
-                            Image(nsImage: image).resizable().scaledToFit().frame(width: 28, height: 28)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Dark Mode Icon").font(.subheadline.weight(.medium))
-                            Text(hasDark ? "Shown when macOS uses dark mode" : "Uses the light icon")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Dark Mode Icon").font(.subheadline.weight(.medium))
+                    Text(hasDark ? "Shown when macOS uses dark mode" : "Uses the light icon")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button("Remove Dark Mode Icon") { model.removeDarkIcon(for: app) }
                         .disabled(!hasDark)
                 }
@@ -506,11 +640,12 @@ struct ContentView: View {
         }
     }
 
-    private func previewBox(app: AppRecord, boxSize: CGFloat, iconSize: CGFloat) -> some View {
+    private func previewBox(app: AppRecord, boxSize: CGFloat, iconSize: CGFloat,
+                            appearance: IconAppearance) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(Color.secondary.opacity(0.4))
-            iconView(app: app, size: iconSize)
+            iconView(app: app, size: iconSize, appearance: appearance)
         }
         .frame(width: boxSize, height: boxSize)
         .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
@@ -525,9 +660,25 @@ struct ContentView: View {
         }
     }
 
-    private func iconView(app: AppRecord, size: CGFloat) -> some View {
-        Image(nsImage: appIconImage(for: app))
+    private func iconView(app: AppRecord, size: CGFloat, appearance: IconAppearance) -> some View {
+        Image(nsImage: previewIconImage(for: app, appearance: appearance))
             .resizable().scaledToFit().frame(width: size, height: size)
+    }
+
+    /// Shows the stored image for the previewed variant so the light and dark
+    /// icons can be inspected at every size regardless of the current macOS appearance.
+    private func previewIconImage(for app: AppRecord, appearance: IconAppearance) -> NSImage {
+        _ = model.iconRevision
+        if model.store.hasIcon(for: app.bundleIdentifier, appearance: appearance),
+           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier, appearance: appearance)) {
+            return image
+        }
+        if appearance == .dark,
+           model.store.hasCustomIcon(for: app.bundleIdentifier),
+           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier)) {
+            return image
+        }
+        return NSWorkspace.shared.icon(forFile: app.path)
     }
 
     /// NSWorkspace ignores IconServices overrides for sealed system apps, so
@@ -553,13 +704,47 @@ struct ContentView: View {
     }
 
     private func exportIcon(for app: AppRecord, format: IconExportFormat) {
+        let hasLight = model.store.hasCustomIcon(for: app.bundleIdentifier)
+        let hasDark = model.store.hasDarkIcon(for: app.bundleIdentifier)
+        if hasLight && hasDark {
+            pendingExport = PendingExport(app: app, format: format)
+            return
+        }
+        let appearance: IconAppearance? = hasLight ? .light : (hasDark ? .dark : nil)
+        exportSingle(for: app, format: format, appearance: appearance, namedForVariant: false)
+    }
+
+    private func exportSingle(for app: AppRecord, format: IconExportFormat,
+                              appearance: IconAppearance?, namedForVariant: Bool) {
         let panel = NSSavePanel()
         panel.title = "Export Icon for \(app.name)"
-        panel.nameFieldStringValue = "\(app.name).\(format.fileExtension)"
+        let suffix: String
+        if namedForVariant {
+            suffix = appearance == .dark ? " Dark" : " Light"
+        } else {
+            suffix = ""
+        }
+        panel.nameFieldStringValue = "\(app.name)\(suffix).\(format.fileExtension)"
         panel.allowedContentTypes = [format.contentType]
         panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url {
-            model.exportIcon(for: app, format: format, to: url)
+            model.exportIcon(for: app, appearance: appearance, format: format, to: url)
+        }
+    }
+
+    private func exportBoth(for app: AppRecord, format: IconExportFormat) {
+        let panel = NSOpenPanel()
+        panel.title = "Export Both Icons for \(app.name)"
+        panel.prompt = "Export"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let directory = panel.url {
+            let lightURL = directory.appending(path: "\(app.name) Light.\(format.fileExtension)")
+            let darkURL = directory.appending(path: "\(app.name) Dark.\(format.fileExtension)")
+            model.exportIcon(for: app, appearance: .light, format: format, to: lightURL)
+            model.exportIcon(for: app, appearance: .dark, format: format, to: darkURL)
         }
     }
 

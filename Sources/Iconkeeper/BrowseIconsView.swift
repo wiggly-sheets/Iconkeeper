@@ -12,6 +12,7 @@ struct BrowseIconsView: View {
     @State private var searched = false
     @State private var applyingID: String?
     @State private var errorMessage: String?
+    @State private var targetAppearance: IconAppearance = .light
     @FocusState private var searchFocused
 
     private var apiKey: String? { model.apiKeyStore.load() }
@@ -33,6 +34,17 @@ struct BrowseIconsView: View {
                 Button("Search") { Task { await search() } }
                     .disabled(apiKey == nil || loading)
                 if loading { ProgressView() }
+            }
+            HStack(spacing: 8) {
+                Text("Apply as:").font(.subheadline).foregroundStyle(.secondary)
+                Picker("Apply as", selection: $targetAppearance) {
+                    Text("Light Icon").tag(IconAppearance.light)
+                    Text("Dark Icon").tag(IconAppearance.dark)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+                Spacer()
             }
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(Color(nsColor: .systemRed))
@@ -129,7 +141,10 @@ struct BrowseIconsView: View {
             do {
                 let url = try await MacOSIconsClient(apiKey: apiKey).downloadIcon(hit)
                 defer { try? FileManager.default.removeItem(at: url) }
-                model.applyIcon(at: url, to: app)
+                switch targetAppearance {
+                case .light: model.applyIcon(at: url, to: app)
+                case .dark: model.applyDarkIcon(at: url, to: app)
+                }
                 if let message = model.errorMessage {
                     errorMessage = message
                     model.errorMessage = nil
