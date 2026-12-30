@@ -28,13 +28,15 @@ public enum ProfileArchiveError: LocalizedError {
 public enum ProfileArchive {
     private static let manifestName = ".iconkeeper-profile.json"
     private static let formatIdentifier = "iconkeeper-profile"
-    private static let currentVersion = 1
+    private static let currentVersion = 3
+    private static let supportedVersions: Set<Int> = [1, 2, 3]
 
     private struct Manifest: Codable {
         var format: String
         var version: Int
         var name: String
         var icons: [String]
+        var darkIcons: [String]?
     }
 
     public static func exportProfile(name: String, from profiles: IconProfileStore, to destination: URL) throws {
@@ -43,7 +45,11 @@ public enum ProfileArchive {
             throw ProfileArchiveError.profileNotFound(name)
         }
         let icons = profiles.profileIcons(name: safeName)
+        let darkIcons = profiles.profileDarkIcons(name: safeName)
         for icon in icons where !isSafeComponent(icon.bundleIdentifier) {
+            throw ProfileArchiveError.invalidArchive
+        }
+        for icon in darkIcons where !isSafeComponent(icon.bundleIdentifier) {
             throw ProfileArchiveError.invalidArchive
         }
 
@@ -59,11 +65,19 @@ public enum ProfileArchive {
                 to: staging.appending(path: icon.bundleIdentifier)
             )
         }
+        if !darkIcons.isEmpty {
+            let darkStaging = staging.appending(path: ".dark", directoryHint: .isDirectory)
+            try fm.createDirectory(at: darkStaging, withIntermediateDirectories: true)
+            for icon in darkIcons {
+                try fm.copyItem(at: icon.url, to: darkStaging.appending(path: icon.bundleIdentifier))
+            }
+        }
         let manifest = Manifest(
             format: formatIdentifier,
             version: currentVersion,
             name: safeName,
-            icons: icons.map(\.bundleIdentifier)
+            icons: icons.map(\.bundleIdentifier),
+            darkIcons: darkIcons.map(\.bundleIdentifier)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -109,6 +123,17 @@ public enum ProfileArchive {
                     to: staging.appending(path: bundleId)
                 )
             }
+            let darkIDs = manifest.darkIcons ?? []
+            if !darkIDs.isEmpty {
+                let darkStaging = staging.appending(path: ".dark", directoryHint: .isDirectory)
+                try fm.createDirectory(at: darkStaging, withIntermediateDirectories: true)
+                for bundleId in darkIDs {
+                    try fm.copyItem(
+                        at: scanned.contents.appending(path: ".dark").appending(path: bundleId),
+                        to: darkStaging.appending(path: bundleId)
+                    )
+                }
+            }
             if fm.fileExists(atPath: destination.path) {
                 try fm.removeItem(at: destination)
             }
@@ -134,7 +159,10 @@ public enum ProfileArchive {
             }
             let entries = listing.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
             guard !entries.isEmpty,
-                  entries.allSatisfy({ $0 == manifestName || isSafeComponent($0) }) else {
+                  entries.allSatisfy({ entry in
+                      entry == manifestName || isSafeComponent(entry) || entry == ".dark" || entry == ".dark/"
+                          || (entry.hasPrefix(".dark/") && isSafeComponent(String(entry.dropFirst(6))))
+                  }) else {
                 throw ProfileArchiveError.invalidArchive
             }
             _ = try run("/usr/bin/ditto", ["-x", "-k", archiveURL.path, contents.path])
@@ -144,20 +172,37 @@ public enum ProfileArchive {
                   manifest.format == formatIdentifier else {
                 throw ProfileArchiveError.invalidArchive
             }
-            guard manifest.version == currentVersion else {
+            guard supportedVersions.contains(manifest.version) else {
                 throw ProfileArchiveError.unsupportedArchiveVersion(manifest.version)
             }
+            let darkIDs = manifest.darkIcons ?? []
             guard IconProfileStore.sanitizedName(manifest.name) != nil,
-                  Set(manifest.icons).count == manifest.icons.count else {
+                  Set(manifest.icons).count == manifest.icons.count,
+                  Set(darkIDs).count == darkIDs.count,
+                  manifest.version >= 3 || Set(darkIDs).isSubset(of: Set(manifest.icons)) else {
                 throw ProfileArchiveError.invalidArchive
             }
             let actualFiles = try fm.contentsOfDirectory(atPath: contents.path)
-            guard Set(actualFiles) == Set(manifest.icons + [manifestName]) else {
+            let expectedTop = Set(manifest.icons + [manifestName] + (darkIDs.isEmpty ? [] : [".dark"]))
+            guard Set(actualFiles) == expectedTop else {
+                throw ProfileArchiveError.invalidArchive
+            }
+            let darkDir = contents.appending(path: ".dark")
+            let actualDark = (try? fm.contentsOfDirectory(atPath: darkDir.path)) ?? []
+            guard Set(actualDark) == Set(darkIDs) else {
                 throw ProfileArchiveError.invalidArchive
             }
             for bundleId in manifest.icons {
                 guard isSafeComponent(bundleId) else { throw ProfileArchiveError.invalidArchive }
                 let url = contents.appending(path: bundleId)
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values?.isRegularFile == true, values?.isSymbolicLink != true else {
+                    throw ProfileArchiveError.invalidArchive
+                }
+            }
+            for bundleId in darkIDs {
+                guard isSafeComponent(bundleId) else { throw ProfileArchiveError.invalidArchive }
+                let url = darkDir.appending(path: bundleId)
                 let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard values?.isRegularFile == true, values?.isSymbolicLink != true else {
                     throw ProfileArchiveError.invalidArchive

@@ -74,7 +74,14 @@ struct IconProfileStoreTests {
         let icnsBytes = Data("icns".utf8) + Data(repeating: 7, count: 1024)
         try store.storeIcon(data: pngBytes, for: "com.example.one", displayName: "One", fileExtension: "png")
         try store.storeIcon(data: icnsBytes, for: "com.example.two", displayName: "Two", fileExtension: "icns")
+        let darkBytes = Data([0x89, 0x50, 0x4E, 0x47]) + Data(repeating: 9, count: 256)
+        try store.storeDarkIcon(data: darkBytes, for: "com.example.one", displayName: "One", fileExtension: "png")
+        let darkOnlyBytes = Data([0x89, 0x50, 0x4E, 0x47]) + Data(repeating: 3, count: 64)
+        try store.storeDarkIcon(data: darkOnlyBytes, for: "com.example.three", displayName: "Three", fileExtension: "png")
+        #expect(!store.hasCustomIcon(for: "com.example.three"))
         try profiles.saveProfile(name: "Ocean", from: store)
+        #expect(profiles.profileDarkIcons(name: "Ocean").map(\.bundleIdentifier) == ["com.example.one", "com.example.three"])
+        #expect(profiles.profileIcons(name: "Ocean").map(\.bundleIdentifier) == ["com.example.one", "com.example.two"])
 
         let archive = root.appending(path: "Ocean.zip")
         try ProfileArchive.exportProfile(name: "Ocean", from: profiles, to: archive)
@@ -90,6 +97,10 @@ struct IconProfileStoreTests {
         #expect(entries.map(\.bundleIdentifier) == ["com.example.one", "com.example.two"])
         #expect(try Data(contentsOf: entries[0].url) == pngBytes)
         #expect(try Data(contentsOf: entries[1].url) == icnsBytes)
+        let darkEntries = otherProfiles.profileDarkIcons(name: "Ocean")
+        #expect(darkEntries.map(\.bundleIdentifier) == ["com.example.one", "com.example.three"])
+        #expect(try Data(contentsOf: darkEntries[0].url) == darkBytes)
+        #expect(try Data(contentsOf: darkEntries[1].url) == darkOnlyBytes)
 
         #expect(throws: ProfileArchiveError.self) {
             try ProfileArchive.importProfile(from: archive, into: otherProfiles)

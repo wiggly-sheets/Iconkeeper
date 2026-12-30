@@ -12,6 +12,7 @@ public enum ProfileError: LocalizedError {
 
 /// Named sets of stored custom icons (profiles/themes).
 /// Files live in Profiles/<name>/<target bundle id>, mirroring IconStore layout.
+/// Optional dark variants live in Profiles/<name>/.dark/<bundle id>.
 public struct IconProfileStore: Sendable {
     public let root: URL
     public let bundleIdentifier: String
@@ -50,8 +51,16 @@ public struct IconProfileStore: Sendable {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
             for bundleId in store.storedBundleIdentifiers() {
-                let source = store.storedURL(for: bundleId)
-                try FileManager.default.copyItem(at: source, to: staging.appending(path: bundleId))
+                if store.hasCustomIcon(for: bundleId) {
+                    let source = store.storedURL(for: bundleId)
+                    try FileManager.default.copyItem(at: source, to: staging.appending(path: bundleId))
+                }
+                if store.hasDarkIcon(for: bundleId) {
+                    let darkDir = staging.appending(path: ".dark", directoryHint: .isDirectory)
+                    try FileManager.default.createDirectory(at: darkDir, withIntermediateDirectories: true)
+                    let darkSource = store.storedURL(for: bundleId, appearance: .dark)
+                    try FileManager.default.copyItem(at: darkSource, to: darkDir.appending(path: bundleId))
+                }
             }
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
@@ -66,8 +75,24 @@ public struct IconProfileStore: Sendable {
     public func profileIcons(name: String) -> [(bundleIdentifier: String, url: URL)] {
         guard let name = Self.sanitizedName(name) else { return [] }
         let dir = directory.appending(path: name)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
-        return files.map { (bundleIdentifier: $0.lastPathComponent, url: $0) }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
+        return files.filter {
+            !$0.lastPathComponent.hasPrefix(".")
+                && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        }
+            .map { (bundleIdentifier: $0.lastPathComponent, url: $0) }
+            .sorted { $0.bundleIdentifier < $1.bundleIdentifier }
+    }
+
+    public func profileDarkIcons(name: String) -> [(bundleIdentifier: String, url: URL)] {
+        guard let name = Self.sanitizedName(name) else { return [] }
+        let dir = directory.appending(path: name).appending(path: ".dark", directoryHint: .isDirectory)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
+        return files.filter {
+            !$0.lastPathComponent.hasPrefix(".")
+                && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        }
+            .map { (bundleIdentifier: $0.lastPathComponent, url: $0) }
             .sorted { $0.bundleIdentifier < $1.bundleIdentifier }
     }
 
