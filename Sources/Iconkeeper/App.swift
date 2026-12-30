@@ -66,6 +66,14 @@ struct IconkeeperApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!menu.hasSelection || !menu.hasCustomIcon)
+                Menu("Export Icon As") {
+                    ForEach(IconExportFormat.allCases) { format in
+                        Button("\(format.displayName) (.\(format.fileExtension))…") {
+                            model.exportRequest = format
+                        }
+                    }
+                }
+                .disabled(!menu.hasSelection)
             }
         }
         Settings {

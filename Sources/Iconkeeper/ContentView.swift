@@ -58,6 +58,11 @@ struct ContentView: View {
             if let app = model.selectedApp { chooseIcon(for: app) }
         }
         .onChange(of: model.browseRequest) { _, _ in showBrowse = true }
+        .onChange(of: model.exportRequest) { _, format in
+            guard let format else { return }
+            model.exportRequest = nil
+            if let app = model.selectedApp { exportIcon(for: app, format: format) }
+        }
         .onAppear {
             if let savedSelection, model.selectionPath == nil, visibleApps.contains(where: { $0.path == savedSelection }) {
                 model.selectionPath = savedSelection
@@ -228,6 +233,7 @@ struct ContentView: View {
             .contextMenu {
                 Button("Select Custom Icon…") { select(app); model.requestChoose() }
                 Button("Browse macOSIcons…") { select(app); model.requestBrowse() }
+                Menu("Export Icon As") { exportButtons(for: app) }
                 Button("Restore Original Icon") { select(app); model.restoreOriginalIcon(app: app) }
                     .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier))
             }
@@ -337,6 +343,7 @@ struct ContentView: View {
     private var detail: some View {
         if let app = model.selectedApp {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
+            let history = model.historyEntries(for: app)
             ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(app.name).font(.title2)
@@ -359,9 +366,39 @@ struct ContentView: View {
                         Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
                             .help("Remove custom icon (⇧⌘R)")
                             .disabled(!hasCustom)
+                        Menu("Export Icon…") { exportButtons(for: app) }
+                            .help("Export the current icon in another format")
                         if hasCustom, IconApplier.isSealedSystemApp(app.path) {
                             Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
                                 .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
+                        }
+                    }
+                }
+                if !history.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Recent Icons").font(.subheadline).foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(history) { entry in
+                                    Button {
+                                        model.reapplyHistoryIcon(entry, for: app)
+                                    } label: {
+                                        Group {
+                                            if let image = NSImage(contentsOf: entry.url) {
+                                                Image(nsImage: image).resizable().scaledToFit()
+                                            } else {
+                                                Image(systemName: "photo")
+                                            }
+                                        }
+                                        .frame(width: 44, height: 44)
+                                        .padding(4)
+                                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Reapply icon from \(entry.date.formatted(date: .abbreviated, time: .shortened))")
+                                }
+                            }
+                            .padding(.vertical, 1)
                         }
                     }
                 }
@@ -387,6 +424,8 @@ struct ContentView: View {
                     Button { model.restoreOriginalIcon(app: app) } label: { Label("Restore Original Icon", systemImage: "arrow.uturn.backward") }
                         .help("Remove custom icon (⇧⌘R)")
                         .disabled(!hasCustom)
+                    Menu { exportButtons(for: app) } label: { Label("Export Icon", systemImage: "square.and.arrow.up") }
+                        .help("Export the current icon")
                 }
             }
         } else {
@@ -406,6 +445,7 @@ struct ContentView: View {
         .contextMenu {
             Button("Select Custom Icon…") { chooseIcon(for: app) }
             Button("Browse macOSIcons…") { showBrowse = true }
+            Menu("Export Icon As") { exportButtons(for: app) }
             Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
                 .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier))
         }
@@ -426,6 +466,26 @@ struct ContentView: View {
             return image
         }
         return NSWorkspace.shared.icon(forFile: app.path)
+    }
+
+    @ViewBuilder
+    private func exportButtons(for app: AppRecord) -> some View {
+        ForEach(IconExportFormat.allCases) { format in
+            Button("\(format.displayName) (.\(format.fileExtension))…") {
+                exportIcon(for: app, format: format)
+            }
+        }
+    }
+
+    private func exportIcon(for app: AppRecord, format: IconExportFormat) {
+        let panel = NSSavePanel()
+        panel.title = "Export Icon for \(app.name)"
+        panel.nameFieldStringValue = "\(app.name).\(format.fileExtension)"
+        panel.allowedContentTypes = [format.contentType]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            model.exportIcon(for: app, format: format, to: url)
+        }
     }
 
     private func exportProfile(_ name: String) {

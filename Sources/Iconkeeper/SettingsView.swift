@@ -42,6 +42,16 @@ struct SettingsView: View {
                 Text("Note: The macOS Clear icon style may restyle custom icons in the Dock after the system renders them; Tinted keeps original artwork. This is a macOS limitation that Iconkeeper cannot override.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Icon History") {
+                Toggle("Keep recent icons (last 5 per app)", isOn: Binding(
+                    get: { model.iconHistoryEnabled },
+                    set: { model.iconHistoryEnabled = $0 }
+                ))
+                Button("Clear Icon History", role: .destructive) { model.clearIconHistory() }
+                    .disabled(!model.hasIconHistory)
+                Text("When enabled, Iconkeeper keeps the last five icons applied to each app so you can reapply one from the Recent Icons row. Disable to stop saving new history without deleting existing entries.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Login Helper") {
                 Text(loginHelperText)
                     .font(.caption).foregroundStyle(.secondary)

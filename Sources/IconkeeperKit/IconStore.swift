@@ -73,14 +73,14 @@ public struct IconStore: Sendable {
         return safe
     }
 
-    private static func normalizedExtension(_ ext: String?) -> String? {
+    static func normalizedExtension(_ ext: String?) -> String? {
         guard let ext else { return nil }
         let value = ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
         guard !value.isEmpty, IconSource.rasterExtensions.contains(value) else { return nil }
         return value
     }
 
-    private static func fileExtension(for data: Data) -> String? {
+    static func fileExtension(for data: Data) -> String? {
         let bytes = Array(data.prefix(16))
         if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
         if bytes.starts(with: Array("icns".utf8)) { return "icns" }

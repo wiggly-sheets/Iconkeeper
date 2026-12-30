@@ -9,6 +9,7 @@ final class AppModel {
     let store = IconStore()
     let apiKeyStore = APIKeyStore()
     let profileStore = IconProfileStore()
+    let historyStore = IconHistoryStore()
     private(set) var profiles: [String] = []
     /// Bundled privileged tool for root-owned bundles; nil when running unbundled (tests/dev).
     let privilegedToolPath = Bundle.main.path(forResource: "IconkeeperTool", ofType: nil)
@@ -18,6 +19,7 @@ final class AppModel {
     /// Increment to ask ContentView to open picker / browse sheet (menu commands, context menus).
     var chooseRequest = 0
     var browseRequest = 0
+    var exportRequest: IconExportFormat?
     private(set) var helperStatus: SMAppService.Status = .notFound
     private(set) var extraFolders: [String] = []
     var showHelperPrompt = false
@@ -33,6 +35,12 @@ final class AppModel {
     @ObservationIgnored private var appearanceWatchDeadline = Date.distantPast
     @ObservationIgnored private var indexRetryCount = 0
     private static let appearanceMigrationKey = "iconServicesAppearanceMigratedIDsV4"
+    static let iconHistoryEnabledKey = "iconHistoryEnabled"
+    var iconHistoryEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(iconHistoryEnabled, forKey: Self.iconHistoryEnabledKey)
+        }
+    }
     var adaptiveIconAppearance: Bool {
         didSet {
             UserDefaults.standard.set(adaptiveIconAppearance, forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey)
@@ -43,6 +51,7 @@ final class AppModel {
     }
 
     init() {
+        iconHistoryEnabled = (UserDefaults.standard.object(forKey: Self.iconHistoryEnabledKey) as? Bool) ?? true
         adaptiveIconAppearance = UserDefaults.standard.bool(forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey)
         extraFolders = UserDefaults.standard.stringArray(forKey: ApplicationsScanner.extraFoldersDefaultsKey) ?? []
         scanner.extraDirectories = extraFolders
@@ -280,6 +289,8 @@ final class AppModel {
         }
         if applyTransition(app: app, storedData: newData, sourceURL: preparedURL) {
             registerUndo(app: app, previous: previous, current: newData)
+            recordHistory(previous, for: app)
+            recordHistory(newData, for: app, fileExtension: preparedURL.pathExtension)
             scanner.requestRefresh()
         } else {
             _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
@@ -295,6 +306,7 @@ final class AppModel {
         let previous = store.data(for: app.bundleIdentifier)
         if applyTransition(app: app, storedData: nil, sourceURL: nil) {
             registerUndo(app: app, previous: previous, current: nil)
+            recordHistory(previous, for: app)
             scanner.requestRefresh()
         } else {
             _ = applyTransition(app: app, storedData: previous, sourceURL: nil)
@@ -348,6 +360,70 @@ final class AppModel {
             return false
         }
         return true
+    }
+
+    private func recordHistory(_ data: Data?, for app: AppRecord, fileExtension: String? = nil) {
+        guard iconHistoryEnabled, let data else { return }
+        try? historyStore.record(data: data, for: app.bundleIdentifier, fileExtension: fileExtension)
+    }
+
+    func historyEntries(for app: AppRecord) -> [IconHistoryEntry] {
+        _ = iconRevision
+        return historyStore.entries(for: app.bundleIdentifier)
+    }
+
+    var hasIconHistory: Bool {
+        _ = iconRevision
+        return historyStore.hasEntries()
+    }
+
+    func clearIconHistory() {
+        do {
+            try historyStore.clearAll()
+            iconRevision += 1
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func reapplyHistoryIcon(_ entry: IconHistoryEntry, for app: AppRecord) {
+        guard let data = try? Data(contentsOf: entry.url) else {
+            errorMessage = "Could not read the cached icon."
+            return
+        }
+        let previous = store.data(for: app.bundleIdentifier)
+        if applyTransition(app: app, storedData: data, sourceURL: entry.url) {
+            registerUndo(app: app, previous: previous, current: data)
+            recordHistory(previous, for: app)
+            recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
+            scanner.requestRefresh()
+        } else {
+            errorMessage = IconApplier.isSealedSystemApp(app.path)
+                ? "Could not override \(app.name) through the macOS IconServices cache."
+                : "Could not reapply the icon for \(app.name)."
+        }
+        iconRevision += 1
+        refreshMenuState()
+    }
+
+    func currentIconImage(for app: AppRecord) -> NSImage? {
+        if store.hasCustomIcon(for: app.bundleIdentifier),
+           let image = NSImage(contentsOf: store.storedURL(for: app.bundleIdentifier)) {
+            return image
+        }
+        return NSWorkspace.shared.icon(forFile: app.path)
+    }
+
+    func exportIcon(for app: AppRecord, format: IconExportFormat, to url: URL) {
+        guard let image = currentIconImage(for: app) else {
+            errorMessage = "Could not read the current icon for \(app.name)."
+            return
+        }
+        do {
+            try IconExporter.export(image: image, as: format, to: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func registerUndo(app: AppRecord, previous: Data?, current: Data?) {
@@ -451,9 +527,10 @@ final class AppModel {
                 try? store.clearIcon(for: bundleId)
                 continue
             }
+            let previous = store.data(for: bundleId)
             let ok = applyTransition(app: app, storedData: nil, sourceURL: nil)
             if ok {
-                // applyTransition already cleared the stored copy on success.
+                recordHistory(previous, for: app)
             } else {
                 failures += 1
             }
@@ -467,7 +544,11 @@ final class AppModel {
                 failures += 1
                 continue
             }
-            if !applyTransition(app: app, storedData: data, sourceURL: entry.url) {
+            let previous = store.data(for: app.bundleIdentifier)
+            if applyTransition(app: app, storedData: data, sourceURL: entry.url) {
+                recordHistory(previous, for: app)
+                recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
+            } else {
                 failures += 1
             }
         }
