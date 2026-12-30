@@ -68,6 +68,11 @@ xattr -cr "$app"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 echo "installed $app (signed: ${identity})"
+if launchctl print "gui/$(id -u)/com.zeb.iconkeeper.helper" >/dev/null 2>&1; then
+  if ! launchctl kickstart -k "gui/$(id -u)/com.zeb.iconkeeper.helper" >/dev/null 2>&1; then
+    echo "warning: installed app, but could not restart Iconkeeper Helper" >&2
+  fi
+fi
 
 if [[ " $* " == *" --open "* ]]; then
   osascript -e "quit app \"$name\"" 2>/dev/null || true

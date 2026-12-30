@@ -11,6 +11,7 @@ import IconServicesBridge
 public enum IconServicesOverride {
     struct Backup: Codable {
         var entries: [Entry]
+        var appliedAppearance: String? = nil
     }
     struct Entry: Codable, Equatable {
         var iconDigest: String
@@ -58,7 +59,7 @@ public enum IconServicesOverride {
         FileManager.default.fileExists(atPath: backupURL(bundleIdentifier).path)
     }
 
-    public static func apply(imageURL: URL, toAppPath appPath: String, bundleIdentifier: String, privilegedToolPath: String?, adaptive: Bool = false, manageAgent: Bool = true) -> Bool {
+    public static func apply(imageURL: URL, toAppPath appPath: String, bundleIdentifier: String, privilegedToolPath: String?, adaptive: Bool = false, manageAgent: Bool = true, appearance: IconAppearance? = nil) -> Bool {
         let lockFD = acquireLock()
         guard lockFD >= 0 else { return false }
         defer { releaseLock(lockFD) }
@@ -66,9 +67,11 @@ public enum IconServicesOverride {
               let baseCG = CGImageSourceCreateImageAtIndex(source, 0, nil),
               let indexURL = indexURL(),
               let storeDir = storeDirectory(),
-              let originalData = try? Data(contentsOf: indexURL) else { return false }
+              let originalData = try? Data(contentsOf: indexURL, options: .alwaysMapped) else { return false }
+        let digests = iconDigests(appPath: appPath, bundleIdentifier: bundleIdentifier)
+        guard !digests.isEmpty else { return false }
         var idx = IconServicesIndex(data: originalData)
-        let records = idx.records()
+        let records = idx.records(iconDigests: Set(digests), descDigests: templateDescs)
         let templates = collectTemplates(from: records, storeDir: storeDir)
         guard !templates.isEmpty else { return false }
         var templateHeaders: [String: [UInt8]] = [:]
@@ -91,9 +94,6 @@ public enum IconServicesOverride {
         for scale in geometriesByScale.keys {
             geometriesByScale[scale]?.sort { $0.0 < $1.0 }
         }
-
-        let digests = iconDigests(appPath: appPath, bundleIdentifier: bundleIdentifier)
-        guard !digests.isEmpty else { return false }
 
         let tempDir = URL(fileURLWithPath: "/private/tmp/iconkeeper-units-\(getuid())-\(UUID().uuidString)", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)) != nil else { return false }
@@ -195,7 +195,8 @@ public enum IconServicesOverride {
         // Re-read the index right before swapping it in: refuse to overwrite
         // any change made since we first read it (e.g. while the admin prompt
         // was open or by another Iconkeeper process).
-        guard let fresh = try? Data(contentsOf: indexURL), fresh == originalData else { return false }
+        guard let fresh = try? Data(contentsOf: indexURL, options: .alwaysMapped), fresh == originalData else { return false }
+        backup.appliedAppearance = appearance?.rawValue
         guard let backupData = try? JSONEncoder().encode(backup) else { return false }
         let bURL = backupURL(bundleIdentifier)
         try? FileManager.default.createDirectory(at: bURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -240,25 +241,45 @@ public enum IconServicesOverride {
         return digests
     }
 
-    /// False when app updates or an icon cache rebuild dropped or reverted the override.
-    public static func isOverrideIntact(appPath: String, bundleIdentifier: String) -> Bool {
+    /// False when app updates, appearance changes, or an icon cache rebuild dropped or reverted the override.
+    public static func isOverrideIntact(appPath: String, bundleIdentifier: String, appearance: IconAppearance? = nil, indexData: Data? = nil) -> Bool {
         let lockFD = acquireLock()
         guard lockFD >= 0 else { return false }
         defer { releaseLock(lockFD) }
         let bURL = backupURL(bundleIdentifier)
         guard let backupData = try? Data(contentsOf: bURL),
               let backup = try? JSONDecoder().decode(Backup.self, from: backupData),
-              !backup.entries.isEmpty,
-              let indexURL = indexURL(),
-              let indexData = try? Data(contentsOf: indexURL) else { return false }
+              !backup.entries.isEmpty else { return false }
+        let resolvedIndexData: Data
+        if let provided = indexData {
+            resolvedIndexData = provided
+        } else {
+            guard let indexURL = indexURL(),
+                  let loaded = try? Data(contentsOf: indexURL, options: .alwaysMapped) else { return false }
+            resolvedIndexData = loaded
+        }
         let digests = iconDigests(appPath: appPath, bundleIdentifier: bundleIdentifier)
-        return isOverrideIntact(backup: backup, indexData: indexData, digests: digests)
+        return isOverrideIntact(backup: backup, indexData: resolvedIndexData, digests: digests, appearance: appearance)
     }
 
-    static func isOverrideIntact(backup: Backup, indexData: Data, digests: [String]) -> Bool {
+    public static func mappedIndexData() -> Data? {
+        guard let url = indexURL() else { return nil }
+        return try? Data(contentsOf: url, options: .alwaysMapped)
+    }
+
+    public static func backupModificationDate(bundleIdentifier: String) -> Date? {
+        let url = backupURL(bundleIdentifier)
+        return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    static func isOverrideIntact(backup: Backup, indexData: Data, digests: [String], appearance: IconAppearance? = nil) -> Bool {
+        if let appearance, backup.appliedAppearance != appearance.rawValue { return false }
         guard !digests.isEmpty, indexData.count >= 20 else { return false }
         let byKey = Dictionary(backup.entries.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
-        let digestBytes = Set(digests.compactMap { uuidBytes($0) })
+        let digestBytes = digests.compactMap { digest -> (bytes: [UInt8], digest: String)? in
+            guard let bytes = uuidBytes(digest) else { return nil }
+            return (bytes, digest)
+        }
         guard digestBytes.count == digests.count else { return false }
         var seen = Set<String>()
         var ok = true
@@ -266,6 +287,11 @@ public enum IconServicesOverride {
             guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { ok = false; return }
             func u32(_ off: Int) -> UInt32 {
                 UInt32(ptr[off]) | (UInt32(ptr[off + 1]) << 8) | (UInt32(ptr[off + 2]) << 16) | (UInt32(ptr[off + 3]) << 24)
+            }
+            func double(_ off: Int) -> Double {
+                var value: UInt64 = 0
+                for i in 0..<8 { value |= UInt64(ptr[off + i]) << (8 * UInt64(i)) }
+                return Double(bitPattern: value)
             }
             let count = Int(u32(8)), buckets = Int(u32(12)), heap = Int(u32(16))
             let recSize = count == 0 ? 0 : heap / count
@@ -275,18 +301,34 @@ public enum IconServicesOverride {
                 let off = i * recSize
                 let base = heapBase + off
                 guard base + recSize <= raw.count else { ok = false; break }
-                let digest = Array(UnsafeBufferPointer(start: ptr + base + 8, count: 16))
-                guard digestBytes.contains(digest) else { continue }
-                let rawRec = Array(UnsafeBufferPointer(start: ptr + base, count: recSize))
-                let record = parseRecord(rawRec, offset: UInt32(off), recSize: recSize)
-                guard let entry = byKey[record.matchKey], record.active != 0 else { ok = false; break }
-                let unit = record.unit.uppercased()
+                var matchedDigest: String?
+                for candidate in digestBytes {
+                    var equal = true
+                    for j in 0..<16 where ptr[base + 8 + j] != candidate.bytes[j] {
+                        equal = false
+                        break
+                    }
+                    if equal {
+                        matchedDigest = candidate.digest
+                        break
+                    }
+                }
+                guard let matchedDigest else { continue }
+                let active = u32(base + 0x20)
+                let minVal = double(base + 0x34)
+                let wVal = double(base + 0x3c)
+                let hVal = double(base + 0x44)
+                let scale = u32(base + 0x4c)
+                let descDigest = uuidString(Array(UnsafeBufferPointer(start: ptr + base + 0x50, count: 16)))
+                let unit = uuidString(Array(UnsafeBufferPointer(start: ptr + base + 0x60, count: 16))).uppercased()
+                let key = "\(matchedDigest)|\(descDigest)|\(minVal.bitPattern)|\(wVal.bitPattern)|\(hVal.bitPattern)|\(scale)"
+                guard let entry = byKey[key], active != 0 else { ok = false; break }
                 if let applied = entry.appliedUnit {
                     guard unit == applied.uppercased() else { ok = false; break }
                 } else {
                     guard unit != entry.originalUnit.uppercased() else { ok = false; break }
                 }
-                seen.insert(record.iconDigest)
+                seen.insert(matchedDigest)
             }
         }
         return ok && digests.allSatisfy { seen.contains($0) }
@@ -301,9 +343,10 @@ public enum IconServicesOverride {
               let backup = try? JSONDecoder().decode(Backup.self, from: backupData),
               !backup.entries.isEmpty,
               let indexURL = indexURL(),
-              let originalData = try? Data(contentsOf: indexURL) else { return false }
+              let originalData = try? Data(contentsOf: indexURL, options: .alwaysMapped) else { return false }
         var idx = IconServicesIndex(data: originalData)
-        let records = idx.records()
+        let backupDigests = Set(backup.entries.map(\.iconDigest))
+        let records = idx.records(iconDigests: backupDigests)
         // Match offset first, then unique digest/size key. Missing appended
         // entries can be skipped after an interrupted apply; missing existing
         // entries still refuse the restore.
@@ -685,6 +728,12 @@ public enum IconServicesOverride {
         bridgeString(isc_copy_appearance_signature()) ?? ""
     }
 
+    /// Includes the system light/dark appearance so normal app icons switch
+    /// when macOS changes appearance, not only when icon tint settings change.
+    @MainActor public static func monitoredAppearanceSignature() -> String {
+        "\(appearanceSignature())|\(IconAppearance.current.rawValue)"
+    }
+
     public static func indexModificationDate() -> Date? {
         guard let url = indexURL() else { return nil }
         return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
@@ -732,18 +781,22 @@ struct IconServicesRecord: Sendable {
 }
 
 struct IconServicesIndex: Sendable {
-    var bytes: [UInt8]
+    private var storage: Data
+    var bytes: [UInt8] {
+        get { Array(storage) }
+        set { storage = Data(newValue) }
+    }
     var bucketTails: [Int: UInt32] = [:]
     let headerSize = 20
-    init(data: Data) { bytes = Array(data) }
+    init(data: Data) { storage = data }
 
-    var count: UInt32 { bytes.loadU32(8) ?? 0 }
-    var buckets: UInt32 { bytes.loadU32(12) ?? 0 }
-    var heap: UInt32 { bytes.loadU32(16) ?? 0 }
+    var count: UInt32 { storage.loadU32(8) ?? 0 }
+    var buckets: UInt32 { storage.loadU32(12) ?? 0 }
+    var heap: UInt32 { storage.loadU32(16) ?? 0 }
     var recSize: Int { count == 0 ? 0 : Int(heap) / Int(count) }
     var heapBase: Int { headerSize + Int(buckets) * 8 }
 
-    func data() -> Data { Data(bytes) }
+    func data() -> Data { storage }
 
     func records() -> [IconServicesRecord] {
         let rs = recSize
@@ -753,18 +806,51 @@ struct IconServicesIndex: Sendable {
         for i in 0..<Int(count) {
             let off = i * rs
             let base = heapBase + off
-            guard base + rs <= bytes.count else { break }
-            let raw = Array(bytes[base..<(base + rs)])
-            let r = IconServicesOverride.parseRecord(raw, offset: UInt32(off), recSize: rs)
-            out.append(r)
+            guard base + rs <= storage.count else { break }
+            let raw = Array(storage[base..<(base + rs)])
+            out.append(IconServicesOverride.parseRecord(raw, offset: UInt32(off), recSize: rs))
+        }
+        return out
+    }
+
+    /// Parses only records whose icon digest or descriptor digest matches, avoiding
+    /// materializing the full index's hundreds of megabytes of record copies.
+    func records(iconDigests: Set<String>, descDigests: Set<String> = []) -> [IconServicesRecord] {
+        let rs = recSize
+        guard rs >= 0x98 else { return [] }
+        let iconBytes = iconDigests.compactMap { IconServicesOverride.uuidBytes($0) }
+        let descBytes = descDigests.compactMap { IconServicesOverride.uuidBytes($0) }
+        guard !iconBytes.isEmpty || !descBytes.isEmpty else { return [] }
+        var out: [IconServicesRecord] = []
+        storage.withUnsafeBytes { raw in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for i in 0..<Int(count) {
+                let off = i * rs
+                let base = heapBase + off
+                guard base + rs <= raw.count else { break }
+                func matches(_ offset: Int, _ candidates: [[UInt8]]) -> Bool {
+                    for candidate in candidates {
+                        var equal = true
+                        for j in 0..<16 where ptr[base + offset + j] != candidate[j] {
+                            equal = false
+                            break
+                        }
+                        if equal { return true }
+                    }
+                    return false
+                }
+                guard matches(0x08, iconBytes) || matches(0x50, descBytes) else { continue }
+                let rec = Array(UnsafeBufferPointer(start: ptr + base, count: rs))
+                out.append(IconServicesOverride.parseRecord(rec, offset: UInt32(off), recSize: rs))
+            }
         }
         return out
     }
 
     mutating func patchUnit(offset: UInt32, unit: [UInt8]) {
         let base = heapBase + Int(offset) + 0x60
-        guard unit.count == 16, base + 16 <= bytes.count else { return }
-        for i in 0..<16 { bytes[base + i] = unit[i] }
+        guard unit.count == 16, base + 16 <= storage.count else { return }
+        for i in 0..<16 { storage[base + i] = unit[i] }
     }
 
     mutating func setActive(offset: UInt32, _ value: UInt32) {
@@ -776,8 +862,8 @@ struct IconServicesIndex: Sendable {
         let oldCount = Int(count)
         let newOff = oldCount * rs
         let newBase = heapBase + newOff
-        if newBase + rs > bytes.count {
-            bytes.append(contentsOf: [UInt8](repeating: 0, count: newBase + rs - bytes.count))
+        if newBase + rs > storage.count {
+            storage.append(contentsOf: [UInt8](repeating: 0, count: newBase + rs - storage.count))
         }
         let b = bucketIndex(iconDigest)
         var rec = [UInt8](repeating: 0, count: rs)
@@ -792,13 +878,13 @@ struct IconServicesIndex: Sendable {
         put(0x24, iconDigest)
         put(0x60, unit)
         put(0x70, IconServicesOverride.constantToken)
-        for i in 0..<rs { bytes[newBase + i] = rec[i] }
+        for i in 0..<rs { storage[newBase + i] = rec[i] }
 
         writeU32(8, UInt32(oldCount + 1))
         writeU32(16, UInt32(Int(heap) + rs))
         if Int(buckets) > 0 {
-            let headOff = bytes.loadU32(headerSize + b * 8) ?? 0
-            let headSize = bytes.loadU32(headerSize + b * 8 + 4) ?? 0
+            let headOff = storage.loadU32(headerSize + b * 8) ?? 0
+            let headSize = storage.loadU32(headerSize + b * 8 + 4) ?? 0
             if headOff == 0 && headSize == 0 {
                 writeU32(headerSize + b * 8, UInt32(newOff))
                 writeU32(headerSize + b * 8 + 4, UInt32(rs))
@@ -811,7 +897,7 @@ struct IconServicesIndex: Sendable {
                     var cur = headOff
                     var hops = 0
                     while hops < 200_000 {
-                        let next = bytes.loadU32(heapBase + Int(cur) + 0x18) ?? 0
+                        let next = storage.loadU32(heapBase + Int(cur) + 0x18) ?? 0
                         if next == 0 { break }
                         cur = next
                         hops += 1
@@ -836,8 +922,16 @@ struct IconServicesIndex: Sendable {
 
     mutating func writeU32(_ off: Int, _ v: UInt32) {
         let p = withUnsafeBytes(of: v.littleEndian) { Array($0) }
-        guard off + 4 <= bytes.count else { return }
-        for i in 0..<4 { bytes[off + i] = p[i] }
+        guard off + 4 <= storage.count else { return }
+        for i in 0..<4 { storage[off + i] = p[i] }
+    }
+}
+
+extension Data {
+    func loadU32(_ off: Int) -> UInt32? {
+        guard off + 4 <= count else { return nil }
+        return UInt32(self[startIndex + off]) | (UInt32(self[startIndex + off + 1]) << 8)
+            | (UInt32(self[startIndex + off + 2]) << 16) | (UInt32(self[startIndex + off + 3]) << 24)
     }
 }
 

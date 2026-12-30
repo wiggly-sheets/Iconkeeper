@@ -174,6 +174,33 @@ struct IconServicesOverrideTests {
         ))
     }
 
+    @Test func overrideIntactChecksAppliedAppearance() {
+        let digestA = "7580EAE9-EB17-0885-19CF-CFC57E38D0AB"
+        let desc = "658A1966-93E7-3384-B205-9C02FC2329D4"
+        let original = "FCB4127D-B9BD-3E95-9CF9-806E00816F0E"
+        let applied = "37E453E6-4017-3150-95EC-084856327ABA"
+        let entry = sampleEntry(digest: digestA, desc: desc, original: original, applied: applied)
+        let index = makeIndex(digest: digestA, desc: desc, unit: applied, active: 1)
+        let backup = IconServicesOverride.Backup(entries: [entry], appliedAppearance: "dark")
+        #expect(IconServicesOverride.isOverrideIntact(backup: backup, indexData: index, digests: [digestA], appearance: .dark))
+        #expect(!IconServicesOverride.isOverrideIntact(backup: backup, indexData: index, digests: [digestA], appearance: .light))
+        #expect(IconServicesOverride.isOverrideIntact(backup: backup, indexData: index, digests: [digestA]))
+        let legacy = IconServicesOverride.Backup(entries: [entry])
+        #expect(!IconServicesOverride.isOverrideIntact(backup: legacy, indexData: index, digests: [digestA], appearance: .dark))
+    }
+
+    @Test func targetedRecordsScan() {
+        let digestA = "7580EAE9-EB17-0885-19CF-CFC57E38D0AB"
+        let digestB = "85CEAB70-F879-326D-A922-7315C612079A"
+        let desc = "658A1966-93E7-3384-B205-9C02FC2329D4"
+        let unit = "FCB4127D-B9BD-3E95-9CF9-806E00816F0E"
+        let index = IconServicesIndex(data: makeIndex(digest: digestA, desc: desc, unit: unit, active: 1))
+        #expect(index.records(iconDigests: [digestA]).count == 1)
+        #expect(index.records(iconDigests: [digestB]).isEmpty)
+        #expect(index.records(iconDigests: [], descDigests: [desc]).count == 1)
+        #expect(index.records(iconDigests: [], descDigests: [digestB]).isEmpty)
+    }
+
     @Test @MainActor func tintedVariantPreservesTransparency() throws {
         let w = 4
         let ctx = try #require(CGContext(data: nil, width: w, height: w, bitsPerComponent: 8, bytesPerRow: w * 4,

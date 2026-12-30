@@ -19,11 +19,14 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private var extraFoldersObserver: NSObjectProtocol?
     private var retryTask: Task<Void, Never>?
     private var appearanceTask: Task<Void, Never>?
+    private var appearanceThemeObserver: NSObjectProtocol?
     private var lastAppearanceSignature = ""
+    private var lastSystemAppearance: IconAppearance = .light
     private var lastIndexModDate: Date?
     private var isReapplyingSealed = false
     private var pendingSealedReapply = false
     private var pendingSealedForce = false
+    private var lastSealedCheckSignature = ""
     private var reapplyState = IconApplier.ReapplyState()
 
     private func startWatcher() {
@@ -83,8 +86,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             _ = store.renameStoredIcons(for: apps)
             var state = self.reapplyState
-            _ = IconApplier.reapplyStoredIcons(store: store, apps: apps, state: &state)
+            let changed = IconApplier.reapplyStoredIcons(store: store, apps: apps, state: &state)
             self.reapplyState = state
+            if changed > 0 { IconApplier.refreshDockIconCache() }
             if self.sealedOverrideNeedsReapply() { self.reapplySealedOverrides() }
         }
         lastIndexModDate = IconServicesOverride.indexModificationDate()
@@ -95,18 +99,22 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startAppearanceMonitor() {
-        lastAppearanceSignature = IconServicesOverride.appearanceSignature()
+        lastAppearanceSignature = IconServicesOverride.monitoredAppearanceSignature()
+        lastSystemAppearance = IconAppearance.current
+        appearanceThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = self.handleAppearanceSignatureIfNeeded()
+            }
+        }
         appearanceTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
-                let signature = IconServicesOverride.appearanceSignature()
-                if signature != self.lastAppearanceSignature {
-                    self.lastAppearanceSignature = signature
-                    var state = IconApplier.ReapplyState()
-                    _ = IconApplier.reapplyStoredIcons(store: self.store, apps: self.scanner.apps, state: &state)
-                    self.reapplyState = state
-                    self.reapplySealedOverrides(force: true)
+                if self.handleAppearanceSignatureIfNeeded() {
+                    // Handled by appearance change or IconServices theme change.
                 } else {
                     let mod = IconServicesOverride.indexModificationDate()
                     if mod != self.lastIndexModDate {
@@ -118,30 +126,86 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func sealedOverrideNeedsReapply() -> Bool {
-        guard PrivilegedHelperInstaller.isInstalled else { return false }
+    private func handleAppearanceSignatureIfNeeded() -> Bool {
+        let signature = IconServicesOverride.monitoredAppearanceSignature()
         let appearance = IconAppearance.current
+        if appearance != lastSystemAppearance {
+            lastSystemAppearance = appearance
+            lastAppearanceSignature = signature
+            applyAppearanceChange()
+            return true
+        }
+        if signature != lastAppearanceSignature {
+            lastAppearanceSignature = signature
+            reapplySealedOverrides()
+            return true
+        }
+        return false
+    }
+
+    private func applyAppearanceChange() {
+        var failures: [String] = []
+        let changed = IconApplier.reapplyVariantIcons(
+            store: store, apps: scanner.apps, privilegedToolPath: nil, failures: &failures
+        )
+        if changed > 0 {
+            IconApplier.refreshDockIconCache()
+        }
+        reapplyState = IconApplier.ReapplyState()
+        reapplySealedOverrides()
+    }
+
+    private func sealedCheckSignature() -> String {
+        let appearance = IconAppearance.current
+        let dates = store.storedIconModificationDates()
+        let indexDate = IconServicesOverride.indexModificationDate()?.timeIntervalSince1970 ?? -1
+        var parts = ["\(appearance.rawValue)|\(indexDate)|\(PrivilegedHelperInstaller.isInstalled)"]
+        let sealed = scanner.apps.filter {
+            IconApplier.isSealedSystemApp($0.path)
+                && (store.hasCustomIcon(for: $0.bundleIdentifier) || store.hasDarkIcon(for: $0.bundleIdentifier))
+        }.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
+        for app in sealed {
+            let appDate = (try? FileManager.default.attributesOfItem(atPath: app.path)[.modificationDate] as? Date)?
+                .timeIntervalSince1970 ?? 0
+            let backupDate = IconServicesOverride.backupModificationDate(bundleIdentifier: app.bundleIdentifier)?
+                .timeIntervalSince1970 ?? 0
+            let storeDate = dates[app.bundleIdentifier]?.timeIntervalSince1970 ?? 0
+            parts.append("\(app.bundleIdentifier)|\(storeDate)|\(appDate)|\(backupDate)")
+        }
+        return parts.joined(separator: ";")
+    }
+
+    private func sealedOverrideNeedsReapply() -> Bool {
+        let signature = sealedCheckSignature()
+        if signature == lastSealedCheckSignature { return false }
+        lastSealedCheckSignature = signature
+        let appearance = IconAppearance.current
+        let canApply = PrivilegedHelperInstaller.isInstalled
+        let indexData = IconServicesOverride.mappedIndexData()
         let sealed = scanner.apps.filter {
             IconApplier.isSealedSystemApp($0.path)
                 && (store.hasCustomIcon(for: $0.bundleIdentifier) || store.hasDarkIcon(for: $0.bundleIdentifier))
         }
-        let broken = sealed.filter { app in
-            if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
-                return !IconServicesOverride.isOverrideIntact(appPath: app.path, bundleIdentifier: app.bundleIdentifier)
+        let broken = sealed.contains { app in
+            autoreleasepool {
+                if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
+                    guard canApply else { return false }
+                    let hasVariant = store.hasDarkIcon(for: app.bundleIdentifier)
+                    return !IconServicesOverride.isOverrideIntact(
+                        appPath: app.path, bundleIdentifier: app.bundleIdentifier,
+                        appearance: hasVariant ? appearance : nil, indexData: indexData
+                    )
+                }
+                return IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier)
             }
-            return IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier)
         }
-        return !broken.isEmpty
+        return broken
     }
 
     private func reapplySealedOverrides(force: Bool = false) {
         if isReapplyingSealed {
             pendingSealedReapply = true
             pendingSealedForce = pendingSealedForce || force
-            return
-        }
-        guard PrivilegedHelperInstaller.isInstalled else {
-            lastIndexModDate = IconServicesOverride.indexModificationDate()
             return
         }
         isReapplyingSealed = true
@@ -156,32 +220,43 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let appearance = IconAppearance.current
+        let canApply = PrivilegedHelperInstaller.isInstalled
+        let indexData = IconServicesOverride.mappedIndexData()
         let targets = scanner.apps.filter { app in
             guard IconApplier.isSealedSystemApp(app.path),
                   store.hasCustomIcon(for: app.bundleIdentifier) || store.hasDarkIcon(for: app.bundleIdentifier) else {
                 return false
             }
             let hasDesired = store.hasIcon(for: app.bundleIdentifier, appearance: appearance)
-            if force { return hasDesired || IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier) }
             if hasDesired {
-                return !IconServicesOverride.isOverrideIntact(appPath: app.path, bundleIdentifier: app.bundleIdentifier)
+                guard canApply else { return false }
+                if force { return true }
+                let hasVariant = store.hasDarkIcon(for: app.bundleIdentifier)
+                return !IconServicesOverride.isOverrideIntact(
+                    appPath: app.path, bundleIdentifier: app.bundleIdentifier,
+                    appearance: hasVariant ? appearance : nil, indexData: indexData
+                )
             }
             return IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier)
         }
+        lastSealedCheckSignature = sealedCheckSignature()
         guard !targets.isEmpty else { return }
         let adaptive = UserDefaults(suiteName: "com.zeb.iconkeeper")?
             .bool(forKey: IconServicesOverride.adaptiveAppearanceDefaultsKey) ?? false
         IconServicesOverride.suspendIconServicesAgent()
         defer { IconServicesOverride.resumeIconServicesAgent() }
         for app in targets {
-            if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
-                _ = IconServicesOverride.apply(
-                    imageURL: store.storedURL(for: app.bundleIdentifier, appearance: appearance), toAppPath: app.path,
-                    bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil,
-                    adaptive: adaptive && !store.hasDarkIcon(for: app.bundleIdentifier), manageAgent: false
-                )
-            } else {
-                _ = IconServicesOverride.restore(bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil)
+            autoreleasepool {
+                if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
+                    _ = IconServicesOverride.apply(
+                        imageURL: store.storedURL(for: app.bundleIdentifier, appearance: appearance), toAppPath: app.path,
+                        bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil,
+                        adaptive: adaptive && !store.hasDarkIcon(for: app.bundleIdentifier), manageAgent: false,
+                        appearance: appearance
+                    )
+                } else {
+                    _ = IconServicesOverride.restore(bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil)
+                }
             }
         }
     }
