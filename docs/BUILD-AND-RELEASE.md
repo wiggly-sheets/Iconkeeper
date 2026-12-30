@@ -3,8 +3,8 @@
 ## Local build
 
 - `./build.sh` runs Swift release build into `~/Library/Developer/Iconkeeper/build`, builds/reuses the icon via `tools/make_icon.sh`, replaces `/Applications/Iconkeeper.app`, embeds `Iconkeeper Helper.app`, copies `IconkeeperTool` and `tools/iconkeeper-helper.sh` into Resources, and codesigns (Apple Development identity when present, ad hoc otherwise).
-- Tests: `swift test --scratch-path ~/Library/Developer/Iconkeeper/test-build`. Current suite: 23 tests in 10 suites.
-- `CFBundleShortVersionString` is 0.1 in Info.plist.in. Update it before cutting a new release tag if needed.
+- Tests: `swift test --scratch-path ~/Library/Developer/Iconkeeper/test-build`. Current suite: 53 tests in 13 suites.
+- `CFBundleShortVersionString` is 0.3.0 in Info.plist.in and HelperInfo.plist.in. Update it before cutting a new release tag if needed.
 
 ## GitHub release
 
@@ -12,12 +12,12 @@
 - Release asset is a zip of `/Applications/Iconkeeper.app`:
 
   ```bash
-  ditto -c -k --keepParent /Applications/Iconkeeper.app /tmp/Iconkeeper-0.1.0.zip
-  (cd /tmp && shasum -a 256 Iconkeeper-0.1.0.zip > checksums.txt)
-  gh release create v0.1.0 /tmp/Iconkeeper-0.1.0.zip /tmp/checksums.txt --repo wiggly-sheets/Iconkeeper
+  ditto -c -k --keepParent /Applications/Iconkeeper.app /tmp/Iconkeeper-0.3.0.zip
+  (cd /tmp && shasum -a 256 Iconkeeper-0.3.0.zip > checksums.txt)
+  gh release create v0.3.0 /tmp/Iconkeeper-0.3.0.zip /tmp/checksums.txt --repo wiggly-sheets/Iconkeeper
   ```
 
-- Replacing assets on an existing release uses `gh release upload v0.1.0 ... --clobber`.
+- Replacing assets on an existing release uses `gh release upload v0.3.0 ... --clobber`.
 - The app is arm64-only in release, signed with an Apple Development certificate, and not notarized.
 
 ## Homebrew tap

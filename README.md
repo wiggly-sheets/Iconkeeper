@@ -44,7 +44,9 @@ Iconkeeper is a clean-room replacement for Pictogram. Pick an app, choose a cust
 - **Custom icons**: choose an `.icns`, `.png`, `.jpg`, `.jpeg`, `.tiff`, `.tif`, `.gif`, `.heic`, or `.webp` file, or drop one on the window. Icon Composer `.icon` packages work when Xcode is installed.
 - **Survives updates**: icons are saved in `~/Library/Application Support/com.zeb.iconkeeper/Custom Icons/<bundle id>`. The background helper puts them back when Spotlight sees an app change.
 - **macOSIcons.com**: save an API key in Settings, browse results for the selected app, and apply an icon with creator credit shown.
+- **Dark mode icons**: optionally set a separate icon per app for dark mode; Iconkeeper switches automatically with the system appearance.
 - **Profiles**: save the current set of custom icons under a name, then switch between profiles later.
+- **History and export**: keep recent icons per app, apply either appearance variant, and export light, dark, or both.
 - **System apps**: lists apps in `/Applications`, `/System/Applications`, Utilities, and CoreServices. Root-owned apps in `/Applications` use an optional one-time privileged helper. Sealed apps like Safari and Finder use the IconServices cache override.
 - **Dock wrappers**: for sealed apps you can also create a wrapper app with the custom icon that opens the real app. Pin the wrapper to the Dock.
 - **Native Mac UI**: sidebar app list, large preview, size previews, context menus, menu bar commands, and Undo.
@@ -61,7 +63,7 @@ brew install --cask wiggly-sheets/homebrew-tap/iconkeeper
 
 ### Install manually
 
-1. Download `Iconkeeper-0.2.0.zip` from the latest release.
+1. Download `Iconkeeper-0.3.0.zip` from the latest release.
 2. Unzip it and move `Iconkeeper.app` to `/Applications`.
 3. Open Iconkeeper.
 
