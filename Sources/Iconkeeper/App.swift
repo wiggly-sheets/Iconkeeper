@@ -62,7 +62,7 @@ struct IconkeeperApp: App {
                     .keyboardShortcut("b", modifiers: .command)
                     .disabled(!menu.hasSelection)
                 Button("Restore Original Icon") {
-                    if let app = model.selectedApp { model.restoreOriginalIcon(app: app) }
+                    if let app = model.selectedApp { model.requestRestoreOriginalIcon(app: app) }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!menu.hasSelection || !menu.hasCustomIcon)

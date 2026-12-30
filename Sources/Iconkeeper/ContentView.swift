@@ -82,6 +82,26 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showSaveProfile) { saveProfileSheet }
         .confirmationDialog(
+            "Restore Original Icon?",
+            isPresented: Binding(get: { model.restoreChoiceApp != nil }, set: { if !$0 { model.restoreChoiceApp = nil } })
+        ) {
+            Button("Restore Light Icon") {
+                if let app = model.restoreChoiceApp { model.restoreLightIcon(for: app) }
+                model.restoreChoiceApp = nil
+            }
+            Button("Restore Dark Icon") {
+                if let app = model.restoreChoiceApp { model.removeDarkIcon(for: app) }
+                model.restoreChoiceApp = nil
+            }
+            Button("Restore Both", role: .destructive) {
+                if let app = model.restoreChoiceApp { model.restoreOriginalIcon(app: app) }
+                model.restoreChoiceApp = nil
+            }
+            Button("Cancel", role: .cancel) { model.restoreChoiceApp = nil }
+        } message: {
+            Text("This app has both a custom light and dark icon. Choose which ones to restore to the original.")
+        }
+        .confirmationDialog(
             "Apply Profile?",
             isPresented: Binding(get: { applyProfileName != nil }, set: { if !$0 { applyProfileName = nil } })
         ) {
@@ -224,7 +244,8 @@ struct ContentView: View {
                     .resizable().scaledToFit().frame(width: 24, height: 24)
                 Text(app.name).lineLimit(1)
                 Spacer()
-                if model.store.hasCustomIcon(for: app.bundleIdentifier) {
+                if model.store.hasCustomIcon(for: app.bundleIdentifier)
+                    || model.store.hasDarkIcon(for: app.bundleIdentifier) {
                     Text("Custom").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -234,8 +255,9 @@ struct ContentView: View {
                 Button("Select Custom Icon…") { select(app); model.requestChoose() }
                 Button("Browse macOSIcons…") { select(app); model.requestBrowse() }
                 Menu("Export Icon As") { exportButtons(for: app) }
-                Button("Restore Original Icon") { select(app); model.restoreOriginalIcon(app: app) }
-                    .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier))
+                Button("Restore Original Icon") { select(app); model.requestRestoreOriginalIcon(app: app) }
+                    .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier)
+                              && !model.store.hasDarkIcon(for: app.bundleIdentifier))
             }
         }
         .listStyle(.sidebar)
@@ -343,35 +365,22 @@ struct ContentView: View {
     private var detail: some View {
         if let app = model.selectedApp {
             let hasCustom = model.store.hasCustomIcon(for: app.bundleIdentifier)
+            let hasDark = model.store.hasDarkIcon(for: app.bundleIdentifier)
+            let hasAnyCustom = hasCustom || hasDark
             let history = model.historyEntries(for: app)
             ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(app.name).font(.title2)
-                HStack(alignment: .top, spacing: 20) {
-                    previewBox(app: app)
-                    VStack(spacing: 28) {
-                        ForEach([180, 92, 24, 16], id: \.self) { size in
-                            iconView(app: app, size: CGFloat(size))
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 24) {
+                        previewBox(app: app, boxSize: 380, iconSize: 300)
+                        actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark, buttonMinWidth: 160)
+                            .frame(width: 360)
                     }
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        Button("Select Custom Icon…") { chooseIcon(for: app) }
-                            .help("Choose a custom icon file (⌘O)")
-                        Button("Browse macOSIcons…") { showBrowse = true }
-                            .help("Browse macosicons.com icons (⌘B)")
-                    }
-                    HStack(spacing: 12) {
-                        Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
-                            .help("Remove custom icon (⇧⌘R)")
-                            .disabled(!hasCustom)
-                        Menu("Export Icon…") { exportButtons(for: app) }
-                            .help("Export the current icon in another format")
-                        if hasCustom, IconApplier.isSealedSystemApp(app.path) {
-                            Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
-                                .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
-                        }
+                    HStack(alignment: .top, spacing: 16) {
+                        previewBox(app: app, boxSize: 280, iconSize: 220)
+                        actionPanel(app: app, hasAnyCustom: hasAnyCustom, hasDark: hasDark, buttonMinWidth: 300)
+                            .frame(width: 300)
                     }
                 }
                 if !history.isEmpty {
@@ -421,9 +430,9 @@ struct ContentView: View {
                         .help("Choose a custom icon file (⌘O)")
                     Button { showBrowse = true } label: { Label("Browse macOSIcons", systemImage: "magnifyingglass") }
                         .help("Browse macosicons.com icons (⌘B)")
-                    Button { model.restoreOriginalIcon(app: app) } label: { Label("Restore Original Icon", systemImage: "arrow.uturn.backward") }
+                    Button { model.requestRestoreOriginalIcon(app: app) } label: { Label("Restore Original Icon", systemImage: "arrow.uturn.backward") }
                         .help("Remove custom icon (⇧⌘R)")
-                        .disabled(!hasCustom)
+                        .disabled(!hasAnyCustom)
                     Menu { exportButtons(for: app) } label: { Label("Export Icon", systemImage: "square.and.arrow.up") }
                         .help("Export the current icon")
                 }
@@ -434,20 +443,85 @@ struct ContentView: View {
         }
     }
 
-    private func previewBox(app: AppRecord) -> some View {
+    private func actionPanel(app: AppRecord, hasAnyCustom: Bool, hasDark: Bool, buttonMinWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .bottom, spacing: 20) {
+                iconView(app: app, size: 180)
+                VStack(alignment: .leading, spacing: 16) {
+                    iconView(app: app, size: 92)
+                    HStack(alignment: .bottom, spacing: 12) {
+                        iconView(app: app, size: 24)
+                        iconView(app: app, size: 16)
+                    }
+                }
+            }
+            Divider()
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: buttonMinWidth), spacing: 10)],
+                alignment: .leading,
+                spacing: 10
+            ) {
+                Button("Select Custom Icon…") { chooseIcon(for: app) }
+                    .help("Choose a custom icon file (⌘O)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Browse macOSIcons…") { showBrowse = true }
+                    .help("Browse macosicons.com icons (⌘B)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Select Dark Mode Icon…") { chooseDarkIcon(for: app) }
+                    .help("Choose an icon shown when macOS uses dark mode")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Restore Original Icon") { model.requestRestoreOriginalIcon(app: app) }
+                    .help("Remove custom icon (⇧⌘R)")
+                    .disabled(!hasAnyCustom)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Menu("Export Icon…") { exportButtons(for: app) }
+                    .help("Export the current icon in another format")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if hasAnyCustom, IconApplier.isSealedSystemApp(app.path) {
+                    Button("Create Dock Wrapper…") { model.createWrapper(for: app) }
+                        .help("Sealed system apps cannot take a custom icon. This creates a wrapper app with a custom icon that opens the real app — pin it to the Dock in place of the system tile.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if hasAnyCustom {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        if hasDark,
+                           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier, appearance: .dark)) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(width: 28, height: 28)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Dark Mode Icon").font(.subheadline.weight(.medium))
+                            Text(hasDark ? "Shown when macOS uses dark mode" : "Uses the light icon")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Button("Remove Dark Mode Icon") { model.removeDarkIcon(for: app) }
+                        .disabled(!hasDark)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08)))
+            }
+        }
+    }
+
+    private func previewBox(app: AppRecord, boxSize: CGFloat, iconSize: CGFloat) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(Color.secondary.opacity(0.4))
-            iconView(app: app, size: 320)
+            iconView(app: app, size: iconSize)
         }
-        .frame(width: 400, height: 400)
+        .frame(width: boxSize, height: boxSize)
         .background(dropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
         .contextMenu {
             Button("Select Custom Icon…") { chooseIcon(for: app) }
             Button("Browse macOSIcons…") { showBrowse = true }
+            Button("Select Dark Mode Icon…") { chooseDarkIcon(for: app) }
             Menu("Export Icon As") { exportButtons(for: app) }
-            Button("Restore Original Icon") { model.restoreOriginalIcon(app: app) }
-                .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier))
+            Button("Restore Original Icon") { model.requestRestoreOriginalIcon(app: app) }
+                .disabled(!model.store.hasCustomIcon(for: app.bundleIdentifier)
+                          && !model.store.hasDarkIcon(for: app.bundleIdentifier))
         }
     }
 
@@ -460,9 +534,10 @@ struct ContentView: View {
     /// show the stored icon file directly for those apps.
     private func appIconImage(for app: AppRecord) -> NSImage {
         _ = model.iconRevision
+        let appearance = IconAppearance.current
         if IconApplier.isSealedSystemApp(app.path),
-           model.store.hasCustomIcon(for: app.bundleIdentifier),
-           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier)) {
+           model.store.hasIcon(for: app.bundleIdentifier, appearance: appearance),
+           let image = NSImage(contentsOf: model.store.storedURL(for: app.bundleIdentifier, appearance: appearance)) {
             return image
         }
         return NSWorkspace.shared.icon(forFile: app.path)
@@ -525,6 +600,18 @@ struct ContentView: View {
         panel.canChooseFiles = true
         if panel.runModal() == .OK, let url = panel.url {
             model.applyIcon(at: url, to: app)
+        }
+    }
+
+    private func chooseDarkIcon(for app: AppRecord) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Dark Mode Icon for \(app.name)"
+        panel.allowedContentTypes = [.image, UTType(filenameExtension: "icon")].compactMap { $0 }
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if panel.runModal() == .OK, let url = panel.url {
+            model.applyDarkIcon(at: url, to: app)
         }
     }
 
