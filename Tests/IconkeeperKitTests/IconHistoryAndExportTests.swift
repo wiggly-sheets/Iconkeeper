@@ -32,6 +32,21 @@ struct IconHistoryStoreTests {
         #expect(store.entries(for: "com.example.app").isEmpty)
     }
 
+    @Test func darkOnlyHasEntriesAndClearRemovesBoth() throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = IconHistoryStore(root: root)
+        try store.record(data: Data([8]), for: "com.example.dark", fileExtension: "png", appearance: .dark)
+        #expect(store.hasEntries())
+        #expect(store.entries(for: "com.example.dark").isEmpty)
+        #expect(store.entries(for: "com.example.dark", appearance: .dark).count == 1)
+        try store.record(data: Data([7]), for: "com.example.dark", fileExtension: "png")
+        try store.clear(for: "com.example.dark")
+        #expect(!store.hasEntries())
+        #expect(store.entries(for: "com.example.dark").isEmpty)
+        #expect(store.entries(for: "com.example.dark", appearance: .dark).isEmpty)
+    }
+
     @Test func detectsExtensionAndClearsAll() throws {
         let root = tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -40,6 +55,9 @@ struct IconHistoryStoreTests {
         try store.record(data: icnsBytes, for: "com.example.one")
         #expect(store.entries(for: "com.example.one").first?.url.pathExtension == "icns")
         #expect(store.hasEntries())
+        try store.record(data: Data([9]), for: "com.example.one", fileExtension: "png", appearance: .dark)
+        #expect(store.entries(for: "com.example.one", appearance: .dark).count == 1)
+        #expect(store.entries(for: "com.example.one").count == 1)
         try store.clearAll()
         #expect(!store.hasEntries())
         #expect(throws: (any Error).self) {

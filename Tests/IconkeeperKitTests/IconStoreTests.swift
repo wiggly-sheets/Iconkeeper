@@ -135,6 +135,32 @@ import Testing
         #expect(store.storedBundleIdentifiers() == ["com.example.preserve"])
     }
 
+    @Test func missingDarkFallsBackToLight() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "IconkeeperTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = IconStore(root: root)
+        try store.storeIcon(data: Data([1]), for: "com.example.missingdark", displayName: "App", fileExtension: "png")
+        try store.storeDarkIcon(data: Data([2]), for: "com.example.missingdark", displayName: "App", fileExtension: "png")
+        let darkURL = store.storedURL(for: "com.example.missingdark", appearance: .dark)
+        try FileManager.default.removeItem(at: darkURL)
+
+        #expect(!store.hasDarkIcon(for: "com.example.missingdark"))
+        #expect(store.hasIcon(for: "com.example.missingdark", appearance: .dark))
+        #expect(store.storedURL(for: "com.example.missingdark", appearance: .dark) == store.storedURL(for: "com.example.missingdark"))
+    }
+
+    @Test func clearLightOnlyRemovesEntry() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "IconkeeperTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = IconStore(root: root)
+        try store.storeIcon(data: Data([1]), for: "com.example.lightonly", displayName: "App", fileExtension: "png")
+        try store.clearLightIcon(for: "com.example.lightonly")
+        #expect(!store.hasCustomIcon(for: "com.example.lightonly"))
+        #expect(store.storedBundleIdentifiers().isEmpty)
+    }
+
     @Test func renameMovesDarkOnlyVariant() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "IconkeeperTests-\(UUID().uuidString)", directoryHint: .isDirectory)

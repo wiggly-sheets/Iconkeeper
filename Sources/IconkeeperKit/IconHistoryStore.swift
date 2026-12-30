@@ -23,13 +23,16 @@ public struct IconHistoryStore: Sendable {
         root.appending(path: bundleIdentifier).appending(path: "Icon History", directoryHint: .isDirectory)
     }
 
-    private func directory(for bundleID: String) -> URL? {
+    private func directory(for bundleID: String, appearance: IconAppearance = .light) -> URL? {
         guard IconStore.isValidBundleIdentifier(bundleID) else { return nil }
-        return baseDirectory.appending(path: bundleID, directoryHint: .isDirectory)
+        let appDirectory = baseDirectory.appending(path: bundleID, directoryHint: .isDirectory)
+        return appearance == .dark
+            ? appDirectory.appending(path: "dark", directoryHint: .isDirectory)
+            : appDirectory
     }
 
-    public func entries(for bundleID: String) -> [IconHistoryEntry] {
-        guard let dir = directory(for: bundleID),
+    public func entries(for bundleID: String, appearance: IconAppearance = .light) -> [IconHistoryEntry] {
+        guard let dir = directory(for: bundleID, appearance: appearance),
               let urls = try? FileManager.default.contentsOfDirectory(
                 at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
               ) else { return [] }
@@ -41,16 +44,15 @@ public struct IconHistoryStore: Sendable {
     }
 
     public func hasEntries() -> Bool {
-        let fm = FileManager.default
-        guard let apps = try? fm.contentsOfDirectory(atPath: baseDirectory.path) else { return false }
+        guard let apps = try? FileManager.default.contentsOfDirectory(atPath: baseDirectory.path) else { return false }
         return apps.contains { app in
-            let files = (try? fm.contentsOfDirectory(atPath: baseDirectory.appending(path: app).path)) ?? []
-            return !files.isEmpty
+            !entries(for: app).isEmpty || !entries(for: app, appearance: .dark).isEmpty
         }
     }
 
-    public func record(data: Data, for bundleID: String, fileExtension: String? = nil, date: Date = Date()) throws {
-        guard let dir = directory(for: bundleID) else { throw CocoaError(.fileWriteUnknown) }
+    public func record(data: Data, for bundleID: String, fileExtension: String? = nil,
+                       appearance: IconAppearance = .light, date: Date = Date()) throws {
+        guard let dir = directory(for: bundleID, appearance: appearance) else { throw CocoaError(.fileWriteUnknown) }
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let ext = IconStore.normalizedExtension(fileExtension) ?? IconStore.fileExtension(for: data) ?? "png"
@@ -58,12 +60,12 @@ public struct IconHistoryStore: Sendable {
         let name = String(format: "%016lld", micros) + "-\(UUID().uuidString).\(ext)"
         let dest = dir.appending(path: name)
         try data.write(to: dest, options: .atomic)
-        for entry in entries(for: bundleID) where entry.url.lastPathComponent != dest.lastPathComponent {
+        for entry in entries(for: bundleID, appearance: appearance) where entry.url.lastPathComponent != dest.lastPathComponent {
             if (try? Data(contentsOf: entry.url)) == data {
                 try? fm.removeItem(at: entry.url)
             }
         }
-        for entry in entries(for: bundleID).dropFirst(maxEntries) {
+        for entry in entries(for: bundleID, appearance: appearance).dropFirst(maxEntries) {
             try? fm.removeItem(at: entry.url)
         }
     }

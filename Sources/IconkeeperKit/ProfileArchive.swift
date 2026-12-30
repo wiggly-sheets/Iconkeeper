@@ -167,7 +167,9 @@ public enum ProfileArchive {
             }
             _ = try run("/usr/bin/ditto", ["-x", "-k", archiveURL.path, contents.path])
             let manifestURL = contents.appending(path: manifestName)
-            guard let data = try? Data(contentsOf: manifestURL),
+            let manifestValues = try? manifestURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard manifestValues?.isRegularFile == true, manifestValues?.isSymbolicLink != true,
+                  let data = try? Data(contentsOf: manifestURL),
                   let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
                   manifest.format == formatIdentifier else {
                 throw ProfileArchiveError.invalidArchive
@@ -188,6 +190,12 @@ public enum ProfileArchive {
                 throw ProfileArchiveError.invalidArchive
             }
             let darkDir = contents.appending(path: ".dark")
+            if !darkIDs.isEmpty {
+                let darkValues = try? darkDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard darkValues?.isDirectory == true, darkValues?.isSymbolicLink != true else {
+                    throw ProfileArchiveError.invalidArchive
+                }
+            }
             let actualDark = (try? fm.contentsOfDirectory(atPath: darkDir.path)) ?? []
             guard Set(actualDark) == Set(darkIDs) else {
                 throw ProfileArchiveError.invalidArchive

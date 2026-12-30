@@ -108,6 +108,69 @@ struct IconProfileStoreTests {
         #expect(try ProfileArchive.importProfile(from: archive, into: otherProfiles, replacingExisting: true) == "Ocean")
     }
 
+    private func makeArchive(root: URL, manifest: String, files: [String: Data], symlinkDark: URL? = nil) throws -> URL {
+        let fm = FileManager.default
+        let staging = root.appending(path: "staging-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        try Data(manifest.utf8).write(to: staging.appending(path: ".iconkeeper-profile.json"))
+        for (name, data) in files {
+            let url = staging.appending(path: name)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        if let symlinkDark {
+            try fm.createSymbolicLink(at: staging.appending(path: ".dark"), withDestinationURL: symlinkDark)
+        }
+        let zip = root.appending(path: "archive-\(UUID().uuidString).zip")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.arguments = ["-c", "-k", "--norsrc", staging.path, zip.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw ProfileArchiveError.archiveToolFailed("ditto") }
+        return zip
+    }
+
+    @Test func importsVersionOneAndRejectsUnsupportedOrSymlinkedDark() throws {
+        let (root, _, profiles) = tempStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let v1 = try makeArchive(
+            root: root,
+            manifest: #"{"format":"iconkeeper-profile","version":1,"name":"Legacy","icons":["com.example.a"]}"#,
+            files: ["com.example.a": Data([1, 2, 3])]
+        )
+        #expect(try ProfileArchive.importProfile(from: v1, into: profiles) == "Legacy")
+        let imported = profiles.profileIcons(name: "Legacy")
+        #expect(imported.map(\.bundleIdentifier) == ["com.example.a"])
+        #expect(try Data(contentsOf: imported[0].url) == Data([1, 2, 3]))
+
+        let unsupported = try makeArchive(
+            root: root,
+            manifest: #"{"format":"iconkeeper-profile","version":99,"name":"Bad","icons":["com.example.a"]}"#,
+            files: ["com.example.a": Data([1])]
+        )
+        #expect(throws: ProfileArchiveError.self) {
+            try ProfileArchive.importProfile(from: unsupported, into: profiles)
+        }
+
+        let outside = root.appending(path: "outside", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data([9]).write(to: outside.appending(path: "com.example.a"))
+        let symlinked = try makeArchive(
+            root: root,
+            manifest: #"{"format":"iconkeeper-profile","version":3,"name":"Symlink","icons":[],"darkIcons":["com.example.a"]}"#,
+            files: [:],
+            symlinkDark: outside
+        )
+        #expect(throws: ProfileArchiveError.self) {
+            try ProfileArchive.importProfile(from: symlinked, into: profiles)
+        }
+    }
+
     @Test func sanitizedNames() {
         #expect(IconProfileStore.sanitizedName("Ocean Dark") == "Ocean Dark")
         #expect(IconProfileStore.sanitizedName("  Ocean  ") == "Ocean")

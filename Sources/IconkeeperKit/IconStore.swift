@@ -146,10 +146,11 @@ public struct IconStore: Sendable {
     public func storedURL(for bundleIdentifier: String, appearance: IconAppearance) -> URL {
         guard appearance == .dark,
               let entry = loadManifest().icons[bundleIdentifier],
-              let darkFile = entry.darkFile, !darkFile.isEmpty else {
+              let darkFile = entry.darkFile, !darkFile.isEmpty,
+              FileManager.default.fileExists(atPath: directory.appending(path: darkFile).path) else {
             return storedURL(for: bundleIdentifier)
         }
-        return resolvedURL(for: bundleIdentifier, file: darkFile)
+        return directory.appending(path: darkFile)
     }
 
     public func hasCustomIcon(for bundleIdentifier: String) -> Bool {
