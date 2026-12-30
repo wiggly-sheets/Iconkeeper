@@ -103,6 +103,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 let signature = IconServicesOverride.appearanceSignature()
                 if signature != self.lastAppearanceSignature {
                     self.lastAppearanceSignature = signature
+                    var state = IconApplier.ReapplyState()
+                    _ = IconApplier.reapplyStoredIcons(store: self.store, apps: self.scanner.apps, state: &state)
+                    self.reapplyState = state
                     self.reapplySealedOverrides(force: true)
                 } else {
                     let mod = IconServicesOverride.indexModificationDate()
@@ -117,8 +120,17 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     private func sealedOverrideNeedsReapply() -> Bool {
         guard PrivilegedHelperInstaller.isInstalled else { return false }
-        let sealed = scanner.apps.filter { IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier) }
-        let broken = sealed.filter { !IconServicesOverride.isOverrideIntact(appPath: $0.path, bundleIdentifier: $0.bundleIdentifier) }
+        let appearance = IconAppearance.current
+        let sealed = scanner.apps.filter {
+            IconApplier.isSealedSystemApp($0.path)
+                && (store.hasCustomIcon(for: $0.bundleIdentifier) || store.hasDarkIcon(for: $0.bundleIdentifier))
+        }
+        let broken = sealed.filter { app in
+            if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
+                return !IconServicesOverride.isOverrideIntact(appPath: app.path, bundleIdentifier: app.bundleIdentifier)
+            }
+            return IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier)
+        }
         return !broken.isEmpty
     }
 
@@ -143,9 +155,18 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 reapplySealedOverrides(force: force)
             }
         }
-        let targets = scanner.apps.filter {
-            IconApplier.isSealedSystemApp($0.path) && store.hasCustomIcon(for: $0.bundleIdentifier)
-                && (force || !IconServicesOverride.isOverrideIntact(appPath: $0.path, bundleIdentifier: $0.bundleIdentifier))
+        let appearance = IconAppearance.current
+        let targets = scanner.apps.filter { app in
+            guard IconApplier.isSealedSystemApp(app.path),
+                  store.hasCustomIcon(for: app.bundleIdentifier) || store.hasDarkIcon(for: app.bundleIdentifier) else {
+                return false
+            }
+            let hasDesired = store.hasIcon(for: app.bundleIdentifier, appearance: appearance)
+            if force { return hasDesired || IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier) }
+            if hasDesired {
+                return !IconServicesOverride.isOverrideIntact(appPath: app.path, bundleIdentifier: app.bundleIdentifier)
+            }
+            return IconServicesOverride.hasOverride(bundleIdentifier: app.bundleIdentifier)
         }
         guard !targets.isEmpty else { return }
         let adaptive = UserDefaults(suiteName: "com.zeb.iconkeeper")?
@@ -153,11 +174,15 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         IconServicesOverride.suspendIconServicesAgent()
         defer { IconServicesOverride.resumeIconServicesAgent() }
         for app in targets {
-            _ = IconServicesOverride.apply(
-                imageURL: store.storedURL(for: app.bundleIdentifier), toAppPath: app.path,
-                bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil,
-                adaptive: adaptive, manageAgent: false
-            )
+            if store.hasIcon(for: app.bundleIdentifier, appearance: appearance) {
+                _ = IconServicesOverride.apply(
+                    imageURL: store.storedURL(for: app.bundleIdentifier, appearance: appearance), toAppPath: app.path,
+                    bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil,
+                    adaptive: adaptive && !store.hasDarkIcon(for: app.bundleIdentifier), manageAgent: false
+                )
+            } else {
+                _ = IconServicesOverride.restore(bundleIdentifier: app.bundleIdentifier, privilegedToolPath: nil)
+            }
         }
     }
 

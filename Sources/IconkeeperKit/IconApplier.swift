@@ -85,19 +85,54 @@ public enum IconApplier {
     public static func reapplyStoredIcons(store: IconStore, apps: [AppRecord], privilegedToolPath: String? = nil, state: inout ReapplyState) -> Int {
         var changed = 0
         let byBundleId = Dictionary(apps.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let appearance = IconAppearance.current
         for bundleId in store.storedBundleIdentifiers() {
-            guard let app = byBundleId[bundleId] else { continue }
-            let stored = store.storedURL(for: bundleId)
+            guard let app = byBundleId[bundleId], !isSealedSystemApp(app.path) else { continue }
             let bundleIcon = (app.path as NSString).appendingPathComponent("Icon\r")
             let hasCustomIconFile = FileManager.default.fileExists(atPath: bundleIcon)
-            guard !isSealedSystemApp(app.path),
-                  !hasCustomIconFile || !currentIconMatches(storedURL: stored, appPath: app.path) else { continue }
+            if !store.hasIcon(for: bundleId, appearance: appearance) {
+                guard hasCustomIconFile else { continue }
+                let signature = bundleSignature(app.path)
+                if let signature, state.appliedSignatures[bundleId] == signature { continue }
+                guard clear(appPath: app.path, privilegedToolPath: privilegedToolPath) else { continue }
+                print("Restoring original icon for \(app.name)")
+                changed += 1
+                state.appliedSignatures[bundleId] = bundleSignature(app.path)
+                continue
+            }
+            let stored = store.storedURL(for: bundleId, appearance: appearance)
+            guard !hasCustomIconFile || !currentIconMatches(storedURL: stored, appPath: app.path) else { continue }
             let signature = bundleSignature(app.path)
             if hasCustomIconFile, let signature, state.appliedSignatures[bundleId] == signature { continue }
             guard apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: privilegedToolPath) else { continue }
             print("Setting custom icon for \(app.name)")
             changed += 1
             state.appliedSignatures[bundleId] = bundleSignature(app.path)
+        }
+        return changed
+    }
+
+    /// Switches apps with a dark variant when the system appearance changes.
+    /// Direct and installed sudo helper only; never prompts in the background.
+    public static func reapplyVariantIcons(store: IconStore, apps: [AppRecord]) -> Int {
+        let appearance = IconAppearance.current
+        let byBundleId = Dictionary(apps.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        var changed = 0
+        for bundleId in store.storedBundleIdentifiers() where store.hasDarkIcon(for: bundleId) {
+            guard let app = byBundleId[bundleId], !isSealedSystemApp(app.path) else { continue }
+            if !store.hasIcon(for: bundleId, appearance: appearance) {
+                let bundleIcon = (app.path as NSString).appendingPathComponent("Icon\r")
+                guard FileManager.default.fileExists(atPath: bundleIcon),
+                      clear(appPath: app.path, privilegedToolPath: nil) else { continue }
+                print("Restoring original icon for \(app.name)")
+                changed += 1
+                continue
+            }
+            let stored = store.storedURL(for: bundleId, appearance: appearance)
+            guard !currentIconMatches(storedURL: stored, appPath: app.path) else { continue }
+            guard apply(imageURL: stored, toAppPath: app.path, privilegedToolPath: nil) else { continue }
+            print("Switching \(appearance.rawValue) icon for \(app.name)")
+            changed += 1
         }
         return changed
     }
