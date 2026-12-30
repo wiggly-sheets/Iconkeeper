@@ -412,8 +412,20 @@ final class AppModel {
         )
     }
 
+    private func refreshDockIfRunning(for bundleIdentifiers: Set<String>) {
+        guard bundleIdentifiers.contains(where: { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }) else { return }
+        IconApplier.refreshDockIconCache()
+    }
+
+    private func refreshDockIfRunning(for bundleIdentifier: String) {
+        refreshDockIfRunning(for: [bundleIdentifier])
+    }
+
     @discardableResult
-    private func restoreSnapshot(_ snapshot: IconSnapshot, for app: AppRecord) -> Bool {
+    private func restoreSnapshot(_ snapshot: IconSnapshot, for app: AppRecord, refreshDock: Bool = true) -> Bool {
+        defer {
+            if refreshDock { refreshDockIfRunning(for: app.bundleIdentifier) }
+        }
         let appearance = IconAppearance.current
         let desiredData = appearance == .dark ? (snapshot.darkData ?? snapshot.lightData) : snapshot.lightData
         if let desiredData {
@@ -473,6 +485,7 @@ final class AppModel {
                 registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
                 recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
                 recordHistory(newData, for: app, fileExtension: preparedURL.pathExtension)
+                refreshDockIfRunning(for: app.bundleIdentifier)
                 scanner.requestRefresh()
             } else {
                 _ = restoreSnapshot(previousSnapshot, for: app)
@@ -538,6 +551,7 @@ final class AppModel {
                 iconRevision += 1
                 return
             }
+            refreshDockIfRunning(for: app.bundleIdentifier)
         }
         registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
         recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
@@ -563,6 +577,7 @@ final class AppModel {
                 errorMessage = "Could not restore the icon for \(app.name)."
                 return
             }
+            refreshDockIfRunning(for: app.bundleIdentifier)
         }
         do {
             try store.clearDarkIcon(for: app.bundleIdentifier)
@@ -613,6 +628,7 @@ final class AppModel {
                 errorMessage = "Could not restore the original icon for \(app.name)."
                 return
             }
+            refreshDockIfRunning(for: app.bundleIdentifier)
         }
         do {
             try store.clearLightIcon(for: app.bundleIdentifier)
@@ -634,6 +650,7 @@ final class AppModel {
             recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
             recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
                           fileExtension: previousSnapshot.darkExtension)
+            refreshDockIfRunning(for: app.bundleIdentifier)
             scanner.requestRefresh()
         } else {
             _ = restoreSnapshot(previousSnapshot, for: app)
@@ -750,6 +767,7 @@ final class AppModel {
                     iconRevision += 1
                     return
                 }
+                refreshDockIfRunning(for: app.bundleIdentifier)
             }
             registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
             recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
@@ -771,12 +789,14 @@ final class AppModel {
                 registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
                 recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
                 recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
+                refreshDockIfRunning(for: app.bundleIdentifier)
                 scanner.requestRefresh()
             } else {
                 _ = restoreSnapshot(previousSnapshot, for: app)
                 errorMessage = "Could not apply the dark mode icon for \(app.name)."
             }
         } else {
+            _ = restoreSnapshot(previousSnapshot, for: app)
             errorMessage = IconApplier.isSealedSystemApp(app.path)
                 ? "Could not override \(app.name) through the macOS IconServices cache."
                 : "Could not reapply the icon for \(app.name)."
@@ -922,6 +942,7 @@ final class AppModel {
 
     /// Applies a saved profile: clears customs not in the profile, then applies every profile icon.
     func applyProfile(name: String) {
+        NSApp.mainWindow?.undoManager?.removeAllActions(withTarget: self)
         let lightEntries = profileStore.profileIcons(name: name)
         let lightById = Dictionary(lightEntries.map { ($0.bundleIdentifier, $0.url) }, uniquingKeysWith: { first, _ in first })
         let darkById = Dictionary(profileStore.profileDarkIcons(name: name).map { ($0.bundleIdentifier, $0.url) },
@@ -929,19 +950,21 @@ final class AppModel {
         let profileIds = Set(lightById.keys).union(darkById.keys)
         var failures = 0
         var missing: [String] = []
+        var changedIds: Set<String> = []
         for bundleId in store.storedBundleIdentifiers() where !profileIds.contains(bundleId) {
             guard let app = scanner.apps.first(where: { $0.bundleIdentifier == bundleId }) else {
                 missing.append(bundleId)
-                try? store.clearIcon(for: bundleId)
                 continue
             }
             let previousSnapshot = snapshot(for: app)
             let ok = applyTransition(app: app, storedData: nil, sourceURL: nil)
             if ok {
+                changedIds.insert(bundleId)
                 recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
                 recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
                               fileExtension: previousSnapshot.darkExtension)
             } else {
+                if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
                 failures += 1
             }
         }
@@ -966,24 +989,34 @@ final class AppModel {
                 let previousSnapshot = snapshot(for: app)
                 if applyTransition(app: app, storedData: data, sourceURL: lightURL,
                                    resultHasDark: darkPayload != nil) {
-                    recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
-                    recordHistory(data, for: app, fileExtension: lightURL.pathExtension)
                     if let darkPayload {
                         do {
                             try store.storeDarkIcon(data: darkPayload.data, for: app.bundleIdentifier, displayName: app.name,
                                                      fileExtension: darkPayload.ext)
-                            recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
-                                          fileExtension: previousSnapshot.darkExtension)
-                            recordHistory(darkPayload.data, for: app, appearance: .dark, fileExtension: darkPayload.ext)
                         } catch {
+                            if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
                             failures += 1
+                            continue
                         }
+                        recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                                      fileExtension: previousSnapshot.darkExtension)
+                        recordHistory(darkPayload.data, for: app, appearance: .dark, fileExtension: darkPayload.ext)
                     } else {
-                        try? store.clearDarkIcon(for: app.bundleIdentifier)
+                        do {
+                            try store.clearDarkIcon(for: app.bundleIdentifier)
+                        } catch {
+                            if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
+                            failures += 1
+                            continue
+                        }
                         recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
                                       fileExtension: previousSnapshot.darkExtension)
                     }
+                    recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+                    recordHistory(data, for: app, fileExtension: lightURL.pathExtension)
+                    changedIds.insert(bundleId)
                 } else {
+                    if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
                     failures += 1
                 }
             } else if let darkURL = darkById[bundleId] {
@@ -994,6 +1027,7 @@ final class AppModel {
                 let previousSnapshot = snapshot(for: app)
                 if store.hasCustomIcon(for: app.bundleIdentifier) {
                     guard applyTransition(app: app, storedData: nil, sourceURL: nil) else {
+                        if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
                         failures += 1
                         continue
                     }
@@ -1001,13 +1035,16 @@ final class AppModel {
                 do {
                     try store.storeDarkIcon(data: darkData, for: app.bundleIdentifier, displayName: app.name,
                                              fileExtension: darkURL.pathExtension)
-                    recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
-                    recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
-                                  fileExtension: previousSnapshot.darkExtension)
-                    recordHistory(darkData, for: app, appearance: .dark, fileExtension: darkURL.pathExtension)
                 } catch {
+                    if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
                     failures += 1
+                    continue
                 }
+                changedIds.insert(bundleId)
+                recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+                recordHistory(previousSnapshot.darkData, for: app, appearance: .dark,
+                              fileExtension: previousSnapshot.darkExtension)
+                recordHistory(darkData, for: app, appearance: .dark, fileExtension: darkURL.pathExtension)
             }
         }
         if IconAppearance.current == .dark {
@@ -1017,9 +1054,12 @@ final class AppModel {
                 if !applyLive(app: app, imageURL: store.storedURL(for: bundleId, appearance: .dark),
                               desiredHasDark: true) {
                     failures += 1
+                } else {
+                    changedIds.insert(bundleId)
                 }
             }
         }
+        refreshDockIfRunning(for: changedIds)
         scanner.requestRefresh()
         iconRevision += 1
         refreshMenuState()
