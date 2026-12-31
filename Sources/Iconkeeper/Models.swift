@@ -475,22 +475,15 @@ final class AppModel {
             errorMessage = "Make sure that you're the 'owner' of, and have 'write' permission for, \(app.name)."
             return
         }
-        if applyTransition(app: app, storedData: newData, sourceURL: preparedURL) {
-            var liveOK = true
-            if IconAppearance.current == .dark, store.hasDarkIcon(for: app.bundleIdentifier) {
-                liveOK = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier, appearance: .dark),
-                                   desiredHasDark: true)
-            }
-            if liveOK {
-                registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
-                recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
-                recordHistory(newData, for: app, fileExtension: preparedURL.pathExtension)
-                refreshDockIfRunning(for: app.bundleIdentifier)
-                scanner.requestRefresh()
-            } else {
-                _ = restoreSnapshot(previousSnapshot, for: app)
-                errorMessage = "Could not apply the dark mode icon for \(app.name)."
-            }
+        // In dark mode with a dark variant, only store the light icon and leave
+        // the live dark icon alone; the light one appears when light mode returns.
+        let storeOnly = IconAppearance.current == .dark && store.hasDarkIcon(for: app.bundleIdentifier)
+        if applyTransition(app: app, storedData: newData, sourceURL: preparedURL, storeOnly: storeOnly) {
+            registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+            recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+            recordHistory(newData, for: app, fileExtension: preparedURL.pathExtension)
+            refreshDockIfRunning(for: app.bundleIdentifier)
+            scanner.requestRefresh()
         } else {
             _ = restoreSnapshot(previousSnapshot, for: app)
             errorMessage = sealed
@@ -661,7 +654,12 @@ final class AppModel {
     }
 
     private func applyTransition(app: AppRecord, storedData: Data?, sourceURL: URL?, preserveDark: Bool = false,
-                                 resultHasDark: Bool? = nil) -> Bool {
+                                 resultHasDark: Bool? = nil, storeOnly: Bool = false) -> Bool {
+        if storeOnly {
+            guard let storedData else { return false }
+            return (try? store.storeIcon(data: storedData, for: app.bundleIdentifier, displayName: app.name,
+                                         fileExtension: sourceURL?.pathExtension)) != nil
+        }
         if IconApplier.isSealedSystemApp(app.path) {
             if let storedData {
                 let applied: Bool
@@ -779,22 +777,13 @@ final class AppModel {
             return
         }
         let previousSnapshot = snapshot(for: app)
-        if applyTransition(app: app, storedData: data, sourceURL: entry.url) {
-            var liveOK = true
-            if IconAppearance.current == .dark, store.hasDarkIcon(for: app.bundleIdentifier) {
-                liveOK = applyLive(app: app, imageURL: store.storedURL(for: app.bundleIdentifier, appearance: .dark),
-                                   desiredHasDark: true)
-            }
-            if liveOK {
-                registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
-                recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
-                recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
-                refreshDockIfRunning(for: app.bundleIdentifier)
-                scanner.requestRefresh()
-            } else {
-                _ = restoreSnapshot(previousSnapshot, for: app)
-                errorMessage = "Could not apply the dark mode icon for \(app.name)."
-            }
+        let storeOnly = IconAppearance.current == .dark && store.hasDarkIcon(for: app.bundleIdentifier)
+        if applyTransition(app: app, storedData: data, sourceURL: entry.url, storeOnly: storeOnly) {
+            registerUndo(app: app, previous: previousSnapshot, current: snapshot(for: app))
+            recordHistory(previousSnapshot.lightData, for: app, fileExtension: previousSnapshot.lightExtension)
+            recordHistory(data, for: app, fileExtension: entry.url.pathExtension)
+            refreshDockIfRunning(for: app.bundleIdentifier)
+            scanner.requestRefresh()
         } else {
             _ = restoreSnapshot(previousSnapshot, for: app)
             errorMessage = IconApplier.isSealedSystemApp(app.path)
@@ -987,8 +976,9 @@ final class AppModel {
                     darkPayload = (darkData, darkURL.pathExtension)
                 }
                 let previousSnapshot = snapshot(for: app)
+                let storeOnly = IconAppearance.current == .dark && darkPayload != nil
                 if applyTransition(app: app, storedData: data, sourceURL: lightURL,
-                                   resultHasDark: darkPayload != nil) {
+                                   resultHasDark: darkPayload != nil, storeOnly: storeOnly) {
                     if let darkPayload {
                         do {
                             try store.storeDarkIcon(data: darkPayload.data, for: app.bundleIdentifier, displayName: app.name,
