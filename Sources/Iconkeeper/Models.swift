@@ -1016,10 +1016,22 @@ final class AppModel {
                 }
                 let previousSnapshot = snapshot(for: app)
                 if store.hasCustomIcon(for: app.bundleIdentifier) {
-                    guard applyTransition(app: app, storedData: nil, sourceURL: nil) else {
-                        if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
-                        failures += 1
-                        continue
+                    if IconAppearance.current == .dark {
+                        // Dark mode shows the dark variant; drop the light entry
+                        // without clearing the live icon before the dark apply.
+                        do {
+                            try store.clearLightIcon(for: app.bundleIdentifier)
+                        } catch {
+                            if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
+                            failures += 1
+                            continue
+                        }
+                    } else {
+                        guard applyTransition(app: app, storedData: nil, sourceURL: nil) else {
+                            if !restoreSnapshot(previousSnapshot, for: app, refreshDock: false) { changedIds.insert(bundleId) }
+                            failures += 1
+                            continue
+                        }
                     }
                 }
                 do {
